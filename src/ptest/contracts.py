@@ -27,7 +27,7 @@ from typing import Protocol
 
 from .checklist import CATALOG as _CHECKLIST_CATALOG
 
-PTEST_VERSION = "0.7.5"
+PTEST_VERSION = "0.7.6"
 SCHEMA_VERSION = 1
 PROTOCOL_VERSION = 1
 GUARD_PROTOCOL_VERSION = 2
@@ -1018,6 +1018,8 @@ class AttemptEvidence:
     parallel_identity: bool
     runtime_identity: str | None
     project_filter_label: str | None = None
+    #: Bridge-observed collection errors (0.7.6); None when unknown.
+    collection_errors: int | None = None
 
     def __post_init__(self) -> None:
         _check_str("evidence.attempt_id", self.attempt_id)
@@ -1040,6 +1042,8 @@ class AttemptEvidence:
         if self.project_filter_label is not None:
             _check_str("evidence.project_filter_label", self.project_filter_label,
                        max_len=2048)
+        if self.collection_errors is not None:
+            _check_int("evidence.collection_errors", self.collection_errors, lo=0)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2102,6 +2106,27 @@ class AttemptResult:
 
 
 @dataclass(frozen=True, kw_only=True)
+class FailureEvidence:
+    """The failing test files of one run, for the last-green cache only.
+
+    0.7.6 G2/G3. Never serialized: the result document is unchanged.
+    ``files`` are project-relative test files with a failed or error
+    outcome. ``complete`` means authenticated evidence gave every collected
+    test a final outcome, so ``files`` are all of the run's failures.
+    """
+
+    files: tuple = ()
+    complete: bool = False
+
+    def __post_init__(self) -> None:
+        items = _check_tuple("failures.files", self.files)
+        for item in items:
+            _check_str("failures.files[]", item)
+        object.__setattr__(self, "complete",
+                           _check_bool("failures.complete", self.complete))
+
+
+@dataclass(frozen=True, kw_only=True)
 class RunResult:
     run_id: str
     project_id: str
@@ -2135,6 +2160,9 @@ class RunResult:
     policy_digest: str | None = None
     runtime_identity: str | None = None
     selection: SelectionReport | None = None
+    #: In-process only (0.7.6 G2/G3): never serialized, absent on joined runs.
+    failures: FailureEvidence | None = field(default=None, compare=False,
+                                             repr=False)
 
     def __post_init__(self) -> None:
         _check_hex("result.run_id", self.run_id, 32)

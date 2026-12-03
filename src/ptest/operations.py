@@ -484,7 +484,8 @@ def _selection_after_run(domain: C.DomainPaths, config: C.Config,
                          cancelled: bool, guard_problem,
                          setup_failed: bool,
                          fingerprint: str | None = None,
-                         status: C.Status | None = None
+                         status: C.Status | None = None,
+                         sink: dict | None = None
                          ) -> C.SelectionGateReport | None:
     """Ingest one native pytest attempt into the selection store.
 
@@ -515,7 +516,93 @@ def _selection_after_run(domain: C.DomainPaths, config: C.Config,
             guard_failed=guard_problem is not None,
             setup_failed=bool(setup_failed), argv_files=argv_files,
             verbose=bool(request.verbose), quiet=bool(request.quiet),
-            fingerprint=fingerprint, refusal=refusal)
+            fingerprint=fingerprint, refusal=refusal, sink=sink)
+    except Exception:
+        return None
+
+
+#: Runner options that let pytest exit 1 with collected modules never run.
+_PARTIAL_COLLECTION_OPTIONS = ("--continue-on-collection-errors",)
+
+
+def _survives_plan(config: C.Config, project_root,
+                   files: tuple[str, ...]) -> bool:
+    """Whether every pinned file survives the changed-set filter, so the
+    next bare run really reruns it (output dirs and ignored inputs are
+    dropped before selection)."""
+    try:
+        from . import impact as _impact
+        top = _impact.git_top(Path(project_root))
+        if top is None:
+            return False
+        prefix = Path(project_root).resolve().relative_to(
+            Path(top).resolve()).as_posix()
+        prefix = "" if prefix == "." else prefix
+        paths = tuple(item if not prefix else f"{prefix}/{item}"
+                      for item in files)
+        kept = _impact.relevant_paths(top, project_root, config, paths)
+        return set(files) <= set(kept)
+    except Exception:
+        return False
+
+
+def _failure_evidence(config: C.Config, result: C.RunResult,
+                      native_evidence, report_reason,
+                      sink: dict | None, *, project_root=None,
+                      collection_errors: int | None = None
+                      ) -> C.FailureEvidence | None:
+    """The failing test files of a failed native pytest run (0.7.6 G2).
+
+    From the authenticated advanced inventory when there is one, else
+    from the dependency ingest's node outcomes. ``complete`` only when
+    every collected test reached a final outcome: a complete inventory
+    without ``unknown`` outcomes, or a complete ingest whose failed and
+    error nodes match the bridge's own counts and cover the collection
+    (spec N6). Never raises.
+    """
+    try:
+        if result.status is not C.Status.FAILED:
+            return None
+        # A module that failed to collect has no inventory entry: only a
+        # known zero proves every module was collected (review finding 1).
+        collected_all = collection_errors == 0
+        args = tuple(config.runner.args) + tuple(config.runner.full_args)
+        partial_collection = any(
+            item.split("=", 1)[0] in _PARTIAL_COLLECTION_OPTIONS
+            for item in args)
+        bad = (C.Outcome.FAILED, C.Outcome.ERROR)
+        inventory = (None if native_evidence is None
+                     else native_evidence.inventory)
+        if inventory is not None and report_reason is None:
+            tests = tuple(inventory.tests)
+            files = tuple(sorted({item.file for item in tests
+                                  if item.outcome in bad}))
+            complete = (bool(inventory.complete)
+                        and bool(native_evidence.terminal_complete)
+                        and collected_all and not partial_collection
+                        and not any(item.outcome is C.Outcome.UNKNOWN
+                                    for item in tests)
+                        and _survives_plan(config, project_root, files))
+            return C.FailureEvidence(files=files, complete=complete)
+        nodes = (sink or {}).get("nodes") or {}
+        failed = [nodeid for nodeid, outcome in nodes.items()
+                  if outcome == "failed"]
+        errors = [nodeid for nodeid, outcome in nodes.items()
+                  if outcome == "error"]
+        files = tuple(sorted({C.selection_test_file(nodeid)
+                              for nodeid in failed + errors}))
+        if not files:
+            return None
+        counts = result.counts
+        complete = bool(
+            (sink or {}).get("complete") and report_reason is None
+            and collected_all and not partial_collection
+            and counts is not None and counts.collected is not None
+            and counts.failed == len(failed)
+            and counts.unknown == len(errors)
+            and len(nodes) == counts.collected
+            and _survives_plan(config, project_root, files))
+        return C.FailureEvidence(files=files, complete=complete)
     except Exception:
         return None
 
@@ -4261,6 +4348,7 @@ def execute(domain: C.DomainPaths, config: C.Config,
         native_report: reports.NativeTerminalReport | None = None
         report_reason: C.Reason | None = None
         gate_report: C.SelectionGateReport | None = None
+        failure_sink: dict = {}
         if native_runner and not setup_failed and not (
                 completed_stop and not incomplete):
             try:
@@ -4474,7 +4562,7 @@ def execute(domain: C.DomainPaths, config: C.Config,
                     guard_problem=guard_problem,
                     setup_failed=setup_failed,
                     fingerprint=ambient.digest if ambient.ran else None,
-                    status=result.status)
+                    status=result.status, sink=failure_sink)
 
         # Every real advanced attempt is a private history event, including a
         # native failure or a refused/malformed report. Promotion is possible
@@ -4526,6 +4614,17 @@ def execute(domain: C.DomainPaths, config: C.Config,
 
         result = replace(result, selection=_final_selection(
             request, plan, ambient, gate_report, pytest_run=native_pytest))
+        if native_pytest:
+            if native_evidence is not None:
+                collection_errors = native_evidence.collection_errors
+            elif native_report is not None:
+                collection_errors = native_report.collection_errors
+            else:
+                collection_errors = None
+            result = replace(result, failures=_failure_evidence(
+                config, result, native_evidence, report_reason,
+                failure_sink, project_root=checkout.root,
+                collection_errors=collection_errors))
 
         def finalize(exported: C.RunResult) -> None:
             _finalize_with_retry(

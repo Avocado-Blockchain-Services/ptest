@@ -1273,7 +1273,8 @@ def _terminal_payload(identity: dict[str, str], *, runtime: str,
                       native_exit: int | None, bridge_exit: int,
                       complete: bool, problem: str | None,
                       project_narrowing: dict[str, Any] | None,
-                      test_counts: dict[str, int] | None) -> dict[str, Any]:
+                      test_counts: dict[str, int] | None,
+                      collection_errors: int | None = None) -> dict[str, Any]:
     """Shared terminal field set for both native report writers.
 
     Single source of truth for the reader-mandated terminal keys: the
@@ -1295,6 +1296,11 @@ def _terminal_payload(identity: dict[str, str], *, runtime: str,
         "project_narrowing": project_narrowing if isinstance(project_narrowing, dict)
         else _empty_narrowing(),
         "test_counts": test_counts,
+        # Collection errors the bridge observed (controller-side under
+        # xdist), or null when unknown. A collect error never becomes an
+        # inventory entry, so the controller needs the count to know that
+        # every module was collected (0.7.6 G3, N6).
+        "collection_errors": collection_errors,
     }
 
 
@@ -1302,11 +1308,13 @@ def _write_report(path: Path, identity: dict[str, str], *, runtime: str,
                   native_exit: int | None, bridge_exit: int,
                   complete: bool, problem: str | None,
                   project_narrowing: dict[str, Any] | None = None,
-                  test_counts: dict[str, int] | None = None) -> None:
+                  test_counts: dict[str, int] | None = None,
+                  collection_errors: int | None = None) -> None:
     payload = _terminal_payload(
         identity, runtime=runtime, native_exit=native_exit,
         bridge_exit=bridge_exit, complete=complete, problem=problem,
         project_narrowing=project_narrowing, test_counts=test_counts,
+        collection_errors=collection_errors,
     )
     raw = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
     max_bytes, _, _, _ = _report_limits()
@@ -1334,12 +1342,14 @@ def _write_attempt_report(path: Path, identity: dict[str, str], *, runtime: str,
                           reporters_complete: bool,
                           inventory_complete: bool | None = None,
                           project_narrowing: dict[str, Any] | None = None,
-                          test_counts: dict[str, int] | None = None) -> None:
+                          test_counts: dict[str, int] | None = None,
+                          collection_errors: int | None = None) -> None:
     payload = _terminal_payload(
         identity, runtime=runtime,
         native_exit=native_exit if complete else None,
         bridge_exit=bridge_exit, complete=complete, problem=problem,
         project_narrowing=project_narrowing, test_counts=test_counts,
+        collection_errors=collection_errors,
     ) | {
         "runtime_identity": runtime_identity,
         "runtime_facts": runtime_facts,
@@ -3709,6 +3719,7 @@ def run(argv: list[str] | tuple[str, ...] | None = None) -> int:
     problem: str | None = None
     narrowing_report = _empty_narrowing()
     test_counts: dict[str, int] | None = None
+    collection_errors: int | None = None
     advanced_plugin: AdvancedPlugin | None = None
     advanced_runtime_identity = hashlib.sha256(b"unavailable").hexdigest()
     advanced_runtime_facts: dict[str, object] = {}
@@ -3888,6 +3899,8 @@ def run(argv: list[str] | tuple[str, ...] | None = None) -> int:
             test_counts = None
             # The label source of truth: what the bridge actually allowed.
             narrowing_report = plugin.allowed_narrowing()
+        if isinstance(plugin._collection_errors, int):
+            collection_errors = plugin._collection_errors
         if advanced_plugin is not None:
             advanced_plugin.finalize_evidence()
             advanced_runtime_facts = advanced_plugin._terminal_runtime_facts or {}
@@ -3932,6 +3945,7 @@ def run(argv: list[str] | tuple[str, ...] | None = None) -> int:
                         inventory_complete=bool(advanced_plugin is not None and advanced_plugin.collection_complete),
                         project_narrowing=narrowing_report,
                         test_counts=test_counts,
+                        collection_errors=collection_errors,
                     )
                 else:
                     _write_report(binding[0], binding[1], runtime=runtime,
@@ -3939,7 +3953,8 @@ def run(argv: list[str] | tuple[str, ...] | None = None) -> int:
                                   bridge_exit=bridge_exit, complete=complete,
                                   problem=problem,
                                   project_narrowing=narrowing_report,
-                                  test_counts=test_counts)
+                                  test_counts=test_counts,
+                                  collection_errors=collection_errors)
             except BridgeRefusal:
                 # A descriptor/size refusal is an authenticated bridge
                 # refusal and must escape so the caller cannot mistake a

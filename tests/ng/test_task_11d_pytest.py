@@ -883,6 +883,8 @@ def test_bridge_writes_private_terminal_report_after_native_exit(tmp_path, monke
         "bridge_exit_code": 23,
         "problem": "native-failure",
         "test_counts": None,
+        # 0.7.6: the bridge's own collection-error count (spec N6).
+        "collection_errors": 0,
         "project_narrowing": {"conftest_hooks": [], "narrowing": None,
                               "notes": []},
     }

@@ -37,6 +37,7 @@ _FIELDS = frozenset({
     "terminal_complete", "native_exit_code", "bridge_exit_code", "problem",
     "test_counts",
 })
+_OPTIONAL_FIELDS = frozenset({"collection_errors"})
 _ATTEMPT_FIELDS = _FIELDS | frozenset({
     "runtime_identity", "runtime_facts", "inventory", "workers", "coverage", "reporters",
 })
@@ -241,6 +242,8 @@ class NativeTerminalReport:
     bridge_exit_code: int
     problem: str | None = None
     test_counts: dict | None = None
+    #: Bridge-observed collection errors; None when the report omits it.
+    collection_errors: int | None = None
     project_narrowing: ProjectNarrowing = field(
         default_factory=lambda: ProjectNarrowing(
             narrowing=None, conftest_hooks=(), notes=()))
@@ -293,6 +296,11 @@ class NativeTerminalReport:
                 if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                     raise TypeError("terminal test counts must be nonnegative integers")
             object.__setattr__(self, "test_counts", dict(self.test_counts))
+        if self.collection_errors is not None and (
+                not isinstance(self.collection_errors, int)
+                or isinstance(self.collection_errors, bool)
+                or self.collection_errors < 0):
+            raise TypeError("terminal collection errors must be a nonnegative integer")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -488,7 +496,8 @@ def _decode(binding: NativeReportBinding, raw: bytes) -> NativeTerminalReport:
         _reject()
     # The narrowing field is required: no legacy reports without it exist,
     # so a missing field stays rejected instead of decoding as unfiltered.
-    if set(value) != _FIELDS | {"project_narrowing"}:
+    # ``collection_errors`` (0.7.6) is optional: absent means unknown.
+    if set(value) - _OPTIONAL_FIELDS != _FIELDS | {"project_narrowing"}:
         _reject()
     try:
         report = NativeTerminalReport(**value)
@@ -583,11 +592,12 @@ def _decode_attempt(binding: NativeReportBinding, raw: bytes) -> NativeAttemptRe
             raise ValueError
     except (UnicodeDecodeError, ValueError, RecursionError):
         _reject()
-    if set(value) != _ATTEMPT_FIELDS | {"project_narrowing"}:
+    if set(value) - _OPTIONAL_FIELDS != _ATTEMPT_FIELDS | {"project_narrowing"}:
         _reject()
     try:
         terminal_fields = {key: value.get(key) for key in _FIELDS} | {
-            "project_narrowing": value["project_narrowing"]}
+            "project_narrowing": value["project_narrowing"]} | {
+            key: value[key] for key in _OPTIONAL_FIELDS if key in value}
         terminal = _decode(binding, json.dumps(terminal_fields,
                                                separators=(",", ":")).encode())
     except (TypeError, ValueError, C.Problem):
@@ -712,6 +722,7 @@ def consume_attempt_report(binding: NativeReportBinding) -> C.AttemptEvidence:
                                len({worker for worker, _ in report.workers}) == len(report.workers)),
             runtime_identity=report.runtime_identity,
             project_filter_label=project_filter_label(terminal.project_narrowing),
+            collection_errors=terminal.collection_errors,
         )
     except (TypeError, ValueError):
         _reject()

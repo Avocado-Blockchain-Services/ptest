@@ -3745,10 +3745,43 @@ def _note_run(domain: C.DomainPaths, root: Path, project: str,
             files = tuple(token.split("::", 1)[0] for token in argv
                           if isinstance(token, str)
                           and _is_test_file_token(token))
+            evidence = getattr(result, "failures", None)
+            found = tuple(getattr(evidence, "files", ()) or ())
+            if _moves_partial_point(request, result, evidence,
+                                    covers_project=covers_project) \
+                    and lastgreen.record_partial(
+                        domain.root, os.fspath(top), project, top, found):
+                return
             lastgreen.record_failure(domain.root, os.fspath(top), project,
-                                     files)
+                                     tuple(dict.fromkeys(files + found)))
     except Exception:
         return
+
+
+def _moves_partial_point(request: C.RunRequest, result, evidence, *,
+                         covers_project: bool) -> bool:
+    """Whether a failed run may store a partial point (0.7.6 G3, N6).
+
+    Only a full-mode run over the whole project, ended by the runner with
+    exit 1 and no signal, whose failure evidence is complete and names at
+    least one and at most ``MAX_LAST_FAILED`` files, and whose project was
+    not narrowed by a bridge filter.
+    """
+    if request.mode is not C.Mode.FULL or not covers_project:
+        return False
+    if evidence is None or getattr(evidence, "complete", False) is not True:
+        return False
+    files = tuple(getattr(evidence, "files", ()) or ())
+    if not files or len(files) > lastgreen.MAX_LAST_FAILED:
+        return False
+    if getattr(result, "runner_exit_code", None) != 1:
+        return False
+    if getattr(result, "exit_origin", "runner") != "runner":
+        return False
+    if getattr(result, "signal", None) is not None:
+        return False
+    return not any(getattr(reason, "code", None) == "project-filtered"
+                   for reason in tuple(getattr(result, "reasons", ()) or ()))
 
 
 def _impact_base_and_changed(parsed: ParsedArgs, root: Path):
@@ -3759,9 +3792,42 @@ def _impact_base_and_changed(parsed: ParsedArgs, root: Path):
     return impact_api, top, base, impact_api.changed_files(top, base)
 
 
+def _neutral_config_edit(top, project_root: Path, config: C.Config,
+                         changed: tuple[str, ...] | None, base
+                         ) -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
+    """Drop a proven ``full_triggers``-only edit of the project's own
+    ``.ptest.toml`` from the changed set (0.7.6 G1).
+
+    Returns ``(changed, extra_triggers)``: the reference commit's
+    triggers, which the plan matches on top of the current ones (N3).
+    The reference is the green point or branch base the changed set was
+    diffed against; a base without a commit means HEAD. Anything
+    unproven keeps the file, and so today's full trigger (N1, N2).
+    """
+    if top is None or changed is None:
+        return changed, ()
+    try:
+        from . import config_delta
+        rel = config_delta.config_relpath(top, project_root)
+        if rel is None or rel not in changed:
+            return changed, ()
+        sha = getattr(base, "sha", None) or lastgreen.head_commit(top)
+        prior = config_delta.prior_triggers(
+            top, project_root, sha,
+            dirty_at_reference=frozenset(
+                getattr(base, "point_files", None) or ()))
+    except Exception:
+        return changed, ()
+    if prior is None:
+        return changed, ()
+    extra = tuple(item for item in prior
+                  if item not in config.selection.full_triggers)
+    return tuple(path for path in changed if path != rel), extra
+
+
 def _plan_and_refine(domain: C.DomainPaths, impact_api, top,
                      project_root: Path, config: C.Config,
-                     changed: tuple[str, ...] | None):
+                     changed: tuple[str, ...] | None, *, base=None):
     """Static plan plus the dynamic refinement for one project.
 
     The planning context lets the static walk reuse the selection
@@ -3769,15 +3835,24 @@ def _plan_and_refine(domain: C.DomainPaths, impact_api, top,
     dependencies or falls back to the static verdict. Never raises:
     selection-engine failure keeps the static verdict.
     """
+    changed, extra = _neutral_config_edit(top, project_root, config,
+                                          changed, base)
+
+    def static_plan():
+        if extra:
+            return impact_api.plan(top, project_root, config, changed,
+                                   extra_triggers=extra)
+        return impact_api.plan(top, project_root, config, changed)
+
     try:
         selection_api = _selection_api()
     except ImportError:
-        return impact_api.plan(top, project_root, config, changed)
+        return static_plan()
     try:
         with selection_api.planning(domain, config):
-            static = impact_api.plan(top, project_root, config, changed)
+            static = static_plan()
     except Exception:
-        static = impact_api.plan(top, project_root, config, changed)
+        static = static_plan()
     try:
         return selection_api.refine(domain, top, project_root, config,
                                     changed, static)
@@ -3858,7 +3933,7 @@ def _run_impact_standalone(parsed: ParsedArgs, resolution: C.ConfigResolution,
     base, repo_changed, reference, green = _consult_reference(
         parsed, domain, top, "", base, repo_changed)
     impact = _plan_and_refine(domain, impact_api, top, resolution.root,
-                              resolution.config, repo_changed)
+                              resolution.config, repo_changed, base=base)
     _emit_ignored_count(parsed, impact)
     _emit_selection_details(parsed, impact)
     request = _impact_run_request(parsed, impact, base, next_hint=True,
@@ -3937,7 +4012,7 @@ def _run_folder_monorepo(parsed: ParsedArgs, resolution: C.ConfigResolution,
     child_base, child_changed, reference, _green = _consult_reference(
         parsed, domain, top, target.declaration, base, repo_changed)
     impact = _plan_and_refine(domain, impact_api, top, target.directory,
-                              target.config, child_changed)
+                              target.config, child_changed, base=child_base)
     _emit_ignored_count(parsed, impact)
     _emit_selection_details(parsed, impact)
     always = [item.local for item in split.files]
@@ -4045,7 +4120,7 @@ def _run_folder_standalone(parsed: ParsedArgs,
     base, repo_changed, reference, _green = _consult_reference(
         parsed, domain, top, "", base, repo_changed)
     impact = _plan_and_refine(domain, impact_api, top, resolution.root,
-                              resolution.config, repo_changed)
+                              resolution.config, repo_changed, base=base)
     _emit_ignored_count(parsed, impact)
     _emit_selection_details(parsed, impact)
     always = [local for _, local in files]
@@ -4236,7 +4311,8 @@ def _run_impact_monorepo(parsed: ParsedArgs, resolution: C.ConfigResolution,
         consulted.append((child, child_base, child_changed, reference, green))
     planned = [(child, child_base,
                 _plan_and_refine(domain, impact_api, top, child.directory,
-                                 child.config, child_changed), reference)
+                                 child.config, child_changed,
+                                 base=child_base), reference)
                for child, child_base, child_changed, reference, green
                in consulted]
     if all(impact.kind == "none" and not impact.changed

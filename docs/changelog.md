@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.7.6
+
+- Fix: one `.ptest.toml` edit no longer means a full suite on every bare
+  run. In persea, a task that only added paths to `[selection]
+  full_triggers` ran the whole ~19,700-test API suite about five times.
+  - An edit of a project's own `.ptest.toml` that changes only
+    `[selection] full_triggers` (comments and layout included) is no longer
+    a full trigger. ptest compares the file with the commit it diffs
+    against, and matches the other changed paths against the old and the
+    new triggers together, so removing a trigger and editing its file still
+    runs everything. Any other change to the file, an unreadable or invalid
+    file on either side, and a monorepo root manifest still run the full
+    suite. Works in fresh worktrees and under `--base`.
+  - A failed full run now records its failing test files. They were read
+    from the command line, which is empty for a full run, so nothing was
+    recorded.
+  - A full run that gave every collected test an outcome and failed only
+    some of them now stores a *partial* point. The next bare `ptest` reruns
+    those files plus what changed since, and its start line says `changed
+    since last full run (<sha>, <age> ago, N failing files rerun)`. A run
+    stopped early (`-x`, `--maxfail`), with collection errors, cancelled,
+    timed out, narrowed or with more than 512 failing files keeps the old
+    point, and so does a serial run without `reuse = true` or coverage
+    (it reports no test counts to prove every test ran). The `ptest --full`
+    gate is unchanged.
+
 ## 0.7.5
 
 - Fix: in 0.7.4, a run whose setup was owed (a fresh worktree with no

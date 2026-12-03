@@ -555,3 +555,32 @@ def test_consume_attempt_report_normalises_overlong_test_identity(case):
     assert records[0].id.endswith("…[sha256:" + hashlib.sha256(
         raw.encode("utf-8")).hexdigest() + "]")
     cleanup_report(binding)
+
+
+# --- 0.7.6: collection_errors (spec 2026-12-03, N6; review finding 1) -------
+
+@pytest.mark.parametrize("value", [0, 3])
+def test_consume_carries_bridge_collection_errors(case, value):
+    """Spec N6: the bridge's own collection-error count reaches ptest."""
+    _, _, binding = _allocate(case)
+    _write(binding, _payload(collection_errors=value))
+
+    assert consume_report(binding).collection_errors == value
+
+
+def test_consume_without_collection_errors_reads_unknown(case):
+    """Spec N6: an older report without the field is unknown, never 0."""
+    _, _, binding = _allocate(case)
+    _write(binding, _payload())
+
+    assert consume_report(binding).collection_errors is None
+
+
+@pytest.mark.parametrize("value", [-1, True, "0", 1.0])
+def test_consume_rejects_malformed_collection_errors(case, value):
+    """Trust boundary: only a nonnegative integer is accepted."""
+    _, _, binding = _allocate(case)
+    _write(binding, _payload(collection_errors=value))
+
+    with pytest.raises(C.Problem):
+        consume_report(binding)

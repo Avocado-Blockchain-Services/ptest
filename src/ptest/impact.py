@@ -477,7 +477,14 @@ def relevant_paths(top: Path, project_root: Path, config: C.Config,
 def plan(top: Path | None, project_root: Path, config: C.Config,
          repo_changed: tuple[str, ...] | None, *,
          key: bytes | None = None, cache: C.ParseCache | None = None,
-         conftest_edges: bool = True) -> Impact:
+         conftest_edges: bool = True,
+         extra_triggers: tuple[str, ...] = ()) -> Impact:
+    """One project's verdict for the changed set.
+
+    ``extra_triggers`` are full triggers matched on top of the config's own:
+    the reference commit's ``full_triggers`` when the caller proved that the
+    project's ``.ptest.toml`` changed only in that key (0.7.6 G1, N3).
+    """
     if key is None and cache is None:
         context = PLANNING.get()
         if context is not None:
@@ -526,7 +533,8 @@ def plan(top: Path | None, project_root: Path, config: C.Config,
             scoped.append(path)
     for path in scoped:
         if _is_trigger_basename(path.rsplit("/", 1)[-1]) \
-                or _matches(path, selection.full_triggers):
+                or _matches(path, tuple(selection.full_triggers)
+                            + tuple(extra_triggers)):
             return Impact(kind="full",
                           reason=f"{path} is a full trigger")
     relevant, noted, outside = _split_scoped(project_root, config, scoped)

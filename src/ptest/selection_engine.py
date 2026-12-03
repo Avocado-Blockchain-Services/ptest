@@ -1247,7 +1247,8 @@ def after_run(*, domain, config: C.Config, project_id: str, run_id: str,
               execution: str, valid_handoff: bool, unchanged_inputs: bool,
               cancelled: bool, guard_failed: bool, setup_failed: bool,
               argv_files, verbose: bool = False,
-              quiet: bool = False, fingerprint=None, refusal=None):
+              quiet: bool = False, fingerprint=None, refusal=None,
+              sink: dict | None = None):
     """Ingest one attempt's dependency files into the selection store.
 
     Records are written only for a valid handoff of a consumed report
@@ -1261,6 +1262,9 @@ def after_run(*, domain, config: C.Config, project_id: str, run_id: str,
     run's ambient fingerprint, recorded on the run row (R43). ``refusal``
     (a ``selection_store.GateRefusal``) rides the gate marker's
     transaction (0.7.4 G3). Prints the audit, gate and ``-v`` lines.
+    ``sink``, when given, receives the read node outcomes (``nodes``:
+    node id to outcome word) and whether the dependency files were
+    complete (``complete``), for the run's failure evidence (0.7.6 G2).
     Never raises.
     """
     try:
@@ -1272,15 +1276,30 @@ def after_run(*, domain, config: C.Config, project_id: str, run_id: str,
             unchanged_inputs=unchanged_inputs, cancelled=cancelled,
             guard_failed=guard_failed, setup_failed=setup_failed,
             argv_files=argv_files, verbose=verbose, quiet=quiet,
-            fingerprint=fingerprint, refusal=refusal)
+            fingerprint=fingerprint, refusal=refusal, sink=sink)
     except Exception:
         return None
+
+
+def _fill_sink(sink: dict | None, run) -> None:
+    """Copy the run's node outcomes into ``sink``; never raises."""
+    if sink is None or run is None:
+        return
+    try:
+        nodes = getattr(run, "nodes", None) or {}
+        sink["nodes"] = {str(nodeid): str(getattr(node, "outcome", ""))
+                         for nodeid, node in nodes.items()}
+        sink["complete"] = (bool(getattr(run, "complete", False))
+                            and bool(getattr(run, "recording", False)))
+    except Exception:
+        sink.clear()
 
 
 def _after_run(*, domain, config, project_id, run_id, report_path,
                project_root, expected_workers, execution, valid_handoff,
                unchanged_inputs, cancelled, guard_failed, setup_failed,
-               argv_files, verbose, quiet, fingerprint=None, refusal=None):
+               argv_files, verbose, quiet, fingerprint=None, refusal=None,
+               sink=None):
     try:
         ingest = _ingest()
     except Exception:
@@ -1298,6 +1317,7 @@ def _after_run(*, domain, config, project_id, run_id, report_path,
                               expected_workers=int(expected_workers))
     except Exception:
         run = None
+    _fill_sink(sink, run)
     if cancelled:
         # D10: failures seen before the cancel stay selected (N4). Prior
         # records stay valid against their own baselines, so nothing is

@@ -1077,6 +1077,8 @@ def _replace(root: Path, path: Path, text: str, *, mode: int,
 # hashes to the entry below it. See
 # ``test_every_shipped_guide_version_hashes_into_previous_set``.
 _PREVIOUS_GUIDE_SHA256S = frozenset({
+    # 681333f (0.7.4-0.7.5): guide before the 0.7.6 full_triggers and last-full-run rows.
+    "ca8bc17c3196b5b19eefe0c721d081addf87ba9b1e93d043b9af153e20ee0ec9",
     # 6671632 (0.7.4 dev tip): guide before the "same ptest --full" wording.
     "bedaf0a8cdc35e462f263689457f5f9d36048132a872b23d0b5e786a6fe704a9",
     # 86163c9 (0.7.4 dev): G7 wording before the G4 rows.

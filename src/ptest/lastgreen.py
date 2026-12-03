@@ -7,7 +7,11 @@ verified point (HEAD commit plus a fingerprint of the dirty working tree
 at that moment) is stored as small JSON under the state domain.  The next
 bare run diffs committed changes since that commit plus working-tree
 differences against the fingerprint, plus the test files that failed in
-the last run (pytest ``--lf`` style).  Failing runs never move the point.
+the last run (pytest ``--lf`` style).  A failing run moves the point only
+as a *partial* point (0.7.6 G3): a full run that gave every collected test
+an outcome stores HEAD and the fingerprint with its failing files pinned,
+so the next run reruns those plus what changed since. A partial record is
+version 2, which older readers reject (they fall back to the branch base).
 
 This is a cache, never a gate: any unreadable record, a recorded commit
 that is not an ancestor of HEAD (rebase/branch switch), or ``--base``
@@ -27,6 +31,7 @@ from pathlib import Path
 from . import monorepo
 
 RECORD_VERSION = 1
+PARTIAL_RECORD_VERSION = 2
 RECORD_DIRNAME = "last-green"
 MAX_GREEN_FILES = 1024
 MAX_HASH_BYTES = 2 * 1024 * 1024
@@ -44,6 +49,9 @@ class GreenRecord:
     recorded_at: float
     files: dict
     last_failed: tuple[str, ...] = ()
+    #: True for a point stored by a complete full run that failed (G3):
+    #: not green, and ``last_failed`` are that run's failures.
+    partial: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +63,9 @@ class Consultation:
     changed: tuple[str, ...] | None
     reference: str
     green: bool
+    #: Git-top-relative paths that were dirty at the green point: their
+    #: content there is not the commit's (0.7.6 G1 compares the config).
+    point_files: frozenset = frozenset()
 
 
 def _norm_root(value: str | Path) -> str:
@@ -87,8 +98,19 @@ def load(domain_root: str | Path, repo_root: str,
     except (OSError, ValueError, UnicodeDecodeError):
         return None
     try:
-        if (not isinstance(payload, dict) or payload.get("version") != 1
-                or payload.get("root") != root
+        if not isinstance(payload, dict):
+            return None
+        version = payload.get("version")
+        if type(version) is not int or version not in (
+                RECORD_VERSION, PARTIAL_RECORD_VERSION):
+            return None
+        partial = payload.get("partial", False)
+        if partial is not (version == PARTIAL_RECORD_VERSION):
+            return None
+        if partial and (payload.get("commit") is None
+                        or not payload.get("last_failed")):
+            return None
+        if (payload.get("root") != root
                 or not isinstance(payload.get("project"), str)
                 or payload["project"] != project):
             return None
@@ -112,21 +134,26 @@ def load(domain_root: str | Path, repo_root: str,
         return GreenRecord(root=root, project=project, commit=commit,
                            recorded_at=float(recorded_at),
                            files=dict(files),
-                           last_failed=tuple(failed))
+                           last_failed=tuple(failed),
+                           partial=partial)
     except (AttributeError, TypeError, ValueError):
         return None
 
 
 def _dump(record: GreenRecord) -> bytes:
-    return json.dumps({
-        "version": RECORD_VERSION,
+    payload = {
+        "version": (PARTIAL_RECORD_VERSION if record.partial
+                    else RECORD_VERSION),
         "root": record.root,
         "project": record.project,
         "commit": record.commit,
         "recorded_at": record.recorded_at,
         "files": record.files,
         "last_failed": list(record.last_failed),
-    }, sort_keys=True).encode("utf-8")
+    }
+    if record.partial:
+        payload["partial"] = True
+    return json.dumps(payload, sort_keys=True).encode("utf-8")
 
 
 _COUNTER = itertools.count()
@@ -235,22 +262,46 @@ def dirty_files(top: Path, project: str) -> tuple[str, ...] | None:
 def record_pass(domain_root: str | Path, repo_root: str, project: str,
                 top: Path) -> None:
     """Store HEAD plus the dirty-tree fingerprint; clears last-failed."""
+    _record_point(domain_root, repo_root, project, top, failed=None)
+
+
+def record_partial(domain_root: str | Path, repo_root: str, project: str,
+                   top: Path, failed: tuple[str, ...]) -> bool:
+    """Store a partial point: HEAD plus fingerprint, ``failed`` pinned.
+
+    For a complete full run that failed (0.7.6 G3); the caller proves
+    completeness. ``failed`` replaces the last-failed set: the run
+    rechecked every earlier failure. False, and nothing stored, when the
+    set is empty or over ``MAX_LAST_FAILED`` or the point cannot be taken.
+    """
+    items = tuple(dict.fromkeys(
+        item for item in failed if isinstance(item, str) and item))
+    if not items or len(items) > MAX_LAST_FAILED:
+        return False
+    return _record_point(domain_root, repo_root, project, top, failed=items)
+
+
+def _record_point(domain_root: str | Path, repo_root: str, project: str,
+                  top: Path, *, failed: tuple[str, ...] | None) -> bool:
     try:
         top = Path(top)
         head = _head(top)
         if head is None:
-            return
+            return False
         scoped = dirty_files(top, project)
         if scoped is None:
-            return
+            return False
         if len(scoped) > MAX_GREEN_FILES:
-            return
+            return False
         files = {path: _content_hash(top, path) for path in scoped}
         _store(domain_root, GreenRecord(
             root=_norm_root(repo_root), project=project, commit=head,
-            recorded_at=time.time(), files=files, last_failed=()))
+            recorded_at=time.time(), files=files,
+            last_failed=() if failed is None else failed,
+            partial=failed is not None))
+        return True
     except Exception:
-        return
+        return False
 
 
 def record_failure(domain_root: str | Path, repo_root: str, project: str,
@@ -271,7 +322,8 @@ def record_failure(domain_root: str | Path, repo_root: str, project: str,
                                  commit=previous.commit,
                                  recorded_at=previous.recorded_at,
                                  files=dict(previous.files),
-                                 last_failed=merged)
+                                 last_failed=merged,
+                                 partial=previous.partial)
         else:
             record = GreenRecord(root=root, project=project, commit=None,
                                  recorded_at=time.time(), files={},
@@ -329,6 +381,16 @@ def green_reference(record: GreenRecord) -> str:
     assert record.commit is not None
     return (f"changed since last green run ({record.commit[:7]}, "
             f"{_age_text(record.recorded_at)} ago)")
+
+
+def partial_reference(record: GreenRecord) -> str:
+    """Start-line head naming a partial point (G3): never 'green'."""
+    assert record.commit is not None
+    count = len(record.last_failed)
+    files = "file" if count == 1 else "files"
+    return (f"changed since last full run ({record.commit[:7]}, "
+            f"{_age_text(record.recorded_at)} ago, "
+            f"{count} failing {files} rerun)")
 
 
 def fallback_reference(label: str, *, explicit_base: bool) -> str:
@@ -390,8 +452,11 @@ def consult(domain_root: str | Path, top: Path, project: str, *,
                      if isinstance(item, str) and item)
         return Consultation(sha=record.commit, label=fallback_label,
                             changed=tuple(sorted(set(names))),
-                            reference=green_reference(record),
-                            green=True)
+                            reference=(partial_reference(record)
+                                       if record.partial
+                                       else green_reference(record)),
+                            green=not record.partial,
+                            point_files=frozenset(record.files))
     except Exception:
         return Consultation(sha=fallback_sha, label=fallback_label,
                             changed=with_failed(fallback_changed),
