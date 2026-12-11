@@ -1202,6 +1202,40 @@ def test_snapshot_unions_fixture_rows_across_runs(domain_factory):
         store.close()
 
 
+def test_snapshot_exposes_each_runs_own_fixture_row(domain_factory):
+    """Fixture-run pairing: snapshot.fixture_runs holds one raw, unmerged
+    row per (fixture, run) while ``fixtures`` stays the N1 union."""
+    domain = domain_factory()
+    store = _open(domain)
+    try:
+        paths = ("tests/test_x.py", "pkg/db.py")
+        funcs = ((1, "setup_sqlite"), (1, "setup_pg"))
+        fx_vocab = (("tests/test_x.py", "backend", "module"),)
+        digests = {path: "bb" * 32 for path in paths}
+        for run_id, at, fx_funcs in ((RUN_A, 100.0, (0, 1)),
+                                     (RUN_B, 200.0, (0,))):
+            run = _run(
+                {"tests/test_x.py::test_x": _node(
+                    "tests/test_x.py::test_x", "passed", _ctx(),
+                    fixtures=(0,))},
+                paths=paths, funcs=funcs, fixtures={0: _ctx(funcs=fx_funcs)})
+            run = dataclasses.replace(
+                run, vocabulary=_vocab(paths, funcs, fx_vocab))
+            store.update(run, run_id=run_id, recorded_at=at,
+                         compatibility=COMPAT, digests=digests,
+                         full=(run_id == RUN_A))
+        snap = store.snapshot()
+        assert set(snap.fixture_runs) == {(0, RUN_A), (0, RUN_B)}
+        assert sorted(snap.fixture_runs[(0, RUN_A)].deps.functions) == [0, 1]
+        # dense ids sort by key: setup_pg=0, setup_sqlite=1; B ran sqlite only
+        assert sorted(snap.fixture_runs[(0, RUN_B)].deps.functions) == [1]
+        for (fid, run_id), record in snap.fixture_runs.items():
+            assert (record.fixture, record.run_id) == (fid, run_id)
+        assert sorted(snap.fixtures[0].deps.functions) == [0, 1]
+    finally:
+        store.close()
+
+
 # --- R24 eviction order ----------------------------------------------------
 
 def _wide(prefix, count=150, funcs=20):

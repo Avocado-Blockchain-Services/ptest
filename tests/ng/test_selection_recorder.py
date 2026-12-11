@@ -1155,7 +1155,7 @@ for nodeid, node in run.nodes.items():
         "data": sorted(vb.paths[i] for i in node.deps.data),
         "opaque": node.deps.opaque,
     }
-print(json.dumps(out))
+sys.stdout.write(json.dumps(out) + "\n")
 '''
 
 
@@ -1237,6 +1237,122 @@ def test_one_shot_branch_of_a_shared_caller_stays_local(tmp_path):
         assert "pkg/lazy.py::build" not in nodes[name]["functions"]
         assert "pkg/migr.py" not in nodes[name]["modules"]
         assert nodes[name]["data"] == []
+
+
+_NET_MODULE = """\
+def allowed(url):
+    return False
+
+
+def fetch(url):
+    if not allowed(url):
+        raise ValueError(url)
+    return url
+"""
+
+_NET_TESTS = """\
+from pkg import net
+
+
+def guard():
+    real = net.fetch
+
+    def guarded(url):
+        return real(url)
+
+    net.fetch = guarded
+    return real
+
+
+def _only_a():
+    return 1
+
+
+def test_a():
+    net.allowed = (
+        lambda url: True)
+    _only_a()
+    net.fetch("x")
+
+
+def test_b():
+    pass
+"""
+
+_NET_SCRIPT = r'''
+import json, os, sys
+from types import SimpleNamespace
+checkout = sys.argv[1]
+sys.path.insert(0, checkout)
+from ptest.runtime import selection_recorder as module
+os.chmod(checkout, 0o700)
+rec = module.Recorder(checkout_root=checkout, run_id="c" * 32,
+                      report_path=checkout + "/rep.json", role="controller")
+assert rec.activate() is True, rec.inactive_reason
+from pkg import net
+from tests import test_n
+fixture = SimpleNamespace(scope="function", baseid="", argname="guard",
+                          func=test_n.guard)
+original = (net.fetch, net.allowed)
+
+def run(nodeid, body):
+    rec.enter_test(nodeid)
+    rec.enter_function_fixture(fixture)
+    try:
+        real = test_n.guard()
+    finally:
+        rec.exit_function_fixture()
+    try:
+        body()
+    finally:
+        net.fetch, net.allowed = original
+    rec.exit_test()
+
+run("tests/test_n.py::test_a", test_n.test_a)
+run("tests/test_n.py::test_b", test_n.test_b)
+path = rec.write_deps()
+rec.deactivate()
+from pathlib import Path
+from ptest import selection_ingest
+run_ = selection_ingest.read_run(Path(checkout) / "rep.json",
+                                 run_id="c" * 32, expected_workers=1)
+assert run_.complete, run_.notes
+vb = run_.vocabulary
+out = {}
+for nodeid, node in run_.nodes.items():
+    out[nodeid.rsplit("::", 1)[1]] = sorted(
+        vb.paths[vb.functions[i][0]] + "::" + vb.functions[i][1]
+        for i in node.deps.functions)
+sys.stdout.write(json.dumps(out) + "\n")
+'''
+
+
+def test_same_named_closure_of_another_test_does_not_reach_unrelated_tests(
+        tmp_path):
+    """Bug report: in ptest's own store one test's function (a lambda the
+    test monkeypatched into src code, merged by name with the test) and
+    everything that test ran sat in every record, through the closure an
+    autouse fixture wraps around src code (1,479 functions in each of 6,979
+    records; persea selected 6,038 tests for 4 changed functions). Lazy
+    ownership follows the code object, not its normalised name: a test that
+    never ran the lambda's owner gets nothing of another test's code."""
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "pkg" / "net.py").write_text(_NET_MODULE, encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_n.py").write_text(_NET_TESTS,
+                                                  encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "-c", _NET_SCRIPT, str(tmp_path)],
+        capture_output=True, text=True, timeout=60, cwd=str(tmp_path),
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")})
+    assert proc.returncode == 0, proc.stderr
+    nodes = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert "tests/test_n.py::_only_a" in nodes["test_a"]
+    assert "pkg/net.py::fetch" in nodes["test_a"]
+    for name in ("tests/test_n.py::test_a", "tests/test_n.py::_only_a",
+                 "pkg/net.py::fetch"):
+        assert name not in nodes["test_b"]
 
 
 @pytest.mark.parametrize("argv_tail, expected", [

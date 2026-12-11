@@ -27,7 +27,7 @@ from typing import Protocol
 
 from .checklist import CATALOG as _CHECKLIST_CATALOG
 
-PTEST_VERSION = "0.7.6"
+PTEST_VERSION = "0.7.7"
 SCHEMA_VERSION = 1
 PROTOCOL_VERSION = 1
 GUARD_PROTOCOL_VERSION = 2
@@ -1786,6 +1786,10 @@ class DependencySnapshot:
     observers: Mapping[str, frozenset[str]] = field(default_factory=dict)  # learned rows: nodeid -> paths ("*" = every path)
     gate: GateMarker | None = None    # None = no usable marker readable from kv
     inventory: frozenset[str] = frozenset()   # node ids of the newest full inventory
+    # Each run's own, unmerged fixture_deps row, keyed (dense fixture id,
+    # run_id); value.run_id == key's run_id. ``fixtures`` stays the N1 union.
+    # Empty means the planner reads only the union (pre-pairing behaviour).
+    fixture_runs: Mapping[tuple[int, str], FixtureRecord] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.7.7
+
+- Fix: a small change no longer selects a large share of the suite through
+  inflated dependency records. In persea, a change to 4 functions selected
+  6,038 tests (about 18 minutes); 5,835 of them were attributed alike to
+  three unrelated functions.
+  - Lazy-state ownership now follows the code object. Nested helpers,
+    closures and lambdas were filed under the name of their enclosing
+    function, so unrelated code merged into hub functions that every test
+    reached; one session fixture that only built the app recorded 2,170
+    functions. Replayed on a 3,649-test persea sample, a one-function change
+    selects 53 tests on average instead of 100, and 3 functions instead of
+    31 reach 500 or more tests.
+  - Each test is judged by the fixture records of the run its own record
+    comes from. Every retained run's fixture records used to be merged into
+    one, so an inflated record from an old run never went away. The merged
+    record is now only the fallback for a fixture that run did not record.
+  - Existing records heal as tests are re-recorded; one `ptest --full`
+    heals them all. No store or protocol change.
+
 ## 0.7.6
 
 - Fix: one `.ptest.toml` edit no longer means a full suite on every bare

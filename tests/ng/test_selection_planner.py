@@ -149,7 +149,7 @@ def FIX(fxid, run_id, deps):
 
 
 def SNAP(vb, runs, nodes, fixtures=(), demotions=None, records=None,
-         inventory=()):
+         inventory=(), fixture_runs=()):
     """``nodes`` is one record per node id (newest); ``records`` optionally
     maps a node id to every kept record (newest first)."""
     return C.DependencySnapshot(
@@ -161,6 +161,7 @@ def SNAP(vb, runs, nodes, fixtures=(), demotions=None, records=None,
         records=({k: tuple(v) for k, v in records.items()}
                  if records is not None else None),
         inventory=frozenset(inventory),
+        fixture_runs={(f.fixture, f.run_id): f for f in fixture_runs},
     )
 
 
@@ -940,6 +941,142 @@ def test_session_fixture_change_selects_all_users():
     d = _plan(inputs)
     assert PL.is_selected(d, n_a.nodeid)
     assert PL.is_selected(d, n_b.nodeid)
+
+
+# ---------------------------------------------------------------------------
+# Fixture rows paired to the chosen record's own run (fixture-run pairing)
+# ---------------------------------------------------------------------------
+
+QF = "pkg/q.py"
+NODE_A = TEST + "::test_a"
+
+
+def fxpair(rows, node_runs, node_fx=(0,), changed=(LIB,), node_funcs=None,
+           q_changed=False):
+    """Two runs r-old (t=1) and r-new (t=2) over one node, fixtures 0 and 1.
+
+    ``rows`` maps (fixture id, run id) to (funcs, opaque) of that run's own
+    fixture_deps row; the union row (N1: functions unioned, opaque sticky,
+    newest contributor) is derived from them exactly as the store does.
+    ``node_runs`` lists the runs holding a record of the node; the newest
+    listed is the snapshot's newest record. Returns the plan decision.
+    """
+    vb = VB()
+    body_new = FI(scopes=[SC("boot", body="b2")])
+    # boot's source really changes only when LIB is a changed path.
+    body_old = FI(scopes=[SC("boot", body="b1" if LIB in changed else "b2")])
+    same = FI(scopes=[SC("g", body="g1")])
+    q_new = FI(scopes=[SC("g", body="g2" if q_changed else "g1")])
+    index = IDX({
+        LIB: PF(LIB, "dn", body_new),
+        QF: PF(QF, "qn", q_new),
+        TEST: PF(TEST, "dt", FI(scopes=[SC("test_a")]), test=True),
+    })
+    order = {"r-old": 1.0, "r-new": 2.0}
+    own, union = [], {}
+    for (fid, rid), (funcs, opaque) in sorted(rows.items()):
+        deps = CT(vb, funcs=funcs, opaque=opaque)
+        own.append(FIX(fid, rid, deps))
+    for fid in sorted({f for f, _ in rows}):
+        ruins = sorted((r for f, r in rows if f == fid), key=order.get)
+        fs = [q for r in ruins for q in rows[(fid, r)][0]]
+        union[fid] = FIX(fid, ruins[-1], CT(
+            vb, funcs=fs, opaque=any(rows[(fid, r)][1] for r in ruins)))
+    recs = []
+    for rid in sorted(node_runs, key=order.get, reverse=True):
+        kw = {"funcs": (node_funcs or {}).get(rid, [])}
+        recs.append(NODE(vb, NODE_A, TEST, rid, fixtures=list(node_fx), **kw))
+    runs = [RUN(vb, rid, {LIB: "do", QF: "qo", TEST: "dt"},
+                recorded_at=order[rid]) for rid in ("r-old", "r-new")]
+    deps = SNAP(vb, runs, [recs[0]], fixtures=list(union.values()),
+                records={NODE_A: recs}, fixture_runs=own)
+    inputs = INP(index, deps, versions={
+        "do": body_old, "qo": same, "dt": FI(scopes=[SC("test_a")])},
+        changed=changed)
+    return _plan(inputs)
+
+
+BOOT = [(LIB, "boot")]
+
+
+def test_chosen_run_fixture_row_ignores_other_runs_functions():
+    """Bug (sticky union): the older run's row holds boot, the newer run's
+    row for the same fixture lacks it; the node's chosen record is the newer
+    run, so a boot change must not select it via the fixture. Fails before
+    pairing: the N1 union still carries boot.
+    """
+    d = fxpair({(0, "r-old"): (BOOT, False), (0, "r-new"): ([], False)},
+               node_runs=["r-old", "r-new"])
+    # R22: both records are equally near the tree, so the newest decides.
+    assert d.chosen[NODE_A] == "r-new"
+    # Not selected because the paired row lacks boot, not because the
+    # fixture fell back to a missing or opaque record.
+    assert NODE_A not in dict(d.fallbacks)
+    assert not PL.is_selected(d, NODE_A)
+
+
+def test_chosen_run_fixture_row_with_function_still_selects():
+    """Negative twin: the chosen run's own row holds boot, so it selects."""
+    d = fxpair({(0, "r-old"): ([], False), (0, "r-new"): (BOOT, False)},
+               node_runs=["r-new"])
+    assert PL.is_selected(d, NODE_A)
+
+
+def test_older_chosen_record_still_selected_after_narrowed_rerecord():
+    """N1 pinned: the node is recorded only in the older run; a narrowed
+    newer run re-recorded its fixture without boot. The node's own paired
+    row still holds boot, so it is still selected by a boot change.
+    """
+    d = fxpair({(0, "r-old"): (BOOT, False), (0, "r-new"): ([], False)},
+               node_runs=["r-old"])
+    assert PL.is_selected(d, NODE_A)
+
+
+def test_union_row_fills_fixture_the_chosen_run_lacks():
+    """Per-fixture fallback pinned: the chosen run r-new has its own row for
+    fixture 0 but none for fixture 1, whose only row (r-old, holding boot)
+    is the union. Fixture 1 resolves through the union: selected, and the
+    node is not treated as having a missing fixture record.
+    """
+    d = fxpair({(0, "r-new"): ([], False), (1, "r-old"): (BOOT, False)},
+               node_runs=["r-old", "r-new"], node_fx=(0, 1))
+    assert PL.is_selected(d, NODE_A)
+    assert dict(d.fallbacks).get(NODE_A) != "fixture record missing"
+
+
+def test_fixture_with_no_row_anywhere_stays_missing():
+    """Per-fixture fallback ends in today's missing-record reason."""
+    d = fxpair({(0, "r-new"): ([], False)}, node_runs=["r-new"],
+               node_fx=(0, 1), changed=(QF,), q_changed=True)
+    assert dict(d.fallbacks)[NODE_A] == "fixture record missing"
+
+
+def test_opaque_row_in_chosen_run_makes_node_opaque():
+    """Opaque pinned: an opaque row in the chosen run R opaques R's nodes."""
+    d = fxpair({(0, "r-old"): ([], False), (0, "r-new"): ([], True)},
+               node_runs=["r-old", "r-new"], changed=(QF,), q_changed=True)
+    assert dict(d.fallbacks)[NODE_A] == PL._OPAQUE_REASON
+
+
+def test_other_runs_opaque_row_does_not_opaque_chosen_node():
+    """Opaque pinned: r-old's row is opaque but the chosen r-new's paired
+    row is not. Fails before pairing: the union's opaque flag is sticky.
+    """
+    d = fxpair({(0, "r-old"): ([], True), (0, "r-new"): ([], False)},
+               node_runs=["r-old", "r-new"], changed=(QF,), q_changed=True)
+    assert NODE_A not in dict(d.fallbacks)
+
+
+def test_distance_uses_each_records_own_fixture_row():
+    """R22: r-new's node depends on q.g (stale), r-old's row holds boot
+    (stale). With the union both records count boot, r-old looks nearer and
+    is chosen, hiding the q.g change; paired, r-new ties on distance and
+    wins as the newest, so the q.g change selects the node.
+    """
+    d = fxpair({(0, "r-old"): (BOOT, False), (0, "r-new"): ([], False)},
+               node_runs=["r-old", "r-new"], changed=(QF,), q_changed=True,
+               node_funcs={"r-new": [(QF, "g")]})
+    assert PL.is_selected(d, NODE_A)
 
 
 def test_missing_fixture_record_is_opaque_and_static_hit_selects():

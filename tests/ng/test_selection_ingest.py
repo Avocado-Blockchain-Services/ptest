@@ -479,6 +479,38 @@ def test_state_one_worker_built_reaches_tests_on_other_workers(tmp_path):
     assert _names(run, "tests/test_b.py::test_plain") == (set(), set(), set())
 
 
+def test_same_name_other_line_is_another_owner_of_lazy_state(tmp_path):
+    """Bug report (ptest's own store: 1,479 functions in every record): a
+    closure and a lambda share a normalised name with the fixture and the
+    test that define them. Lazy ownership is keyed by code object (name and
+    first line), so a test that ran only the fixture gets neither the
+    closure's state nor the state of the test the lambda belongs to, while
+    a test that ran the closure still gets what the closure owns."""
+    report = _report(tmp_path)
+    paths = ["tests/conftest.py", "pkg/net.py", "tests/test_a.py"]
+    payload = _payload(
+        100, paths=paths,
+        functions=[[0, "guard", 10], [0, "guard.<locals>.guarded", 14],
+                   [1, "fetch", 5], [2, "test_a", 30],
+                   [2, "test_a.<locals>.<lambda>", 31], [2, "_only_a", 40]],
+        nodes=[_node("tests/test_a.py::test_a", funcs=[0, 1, 2, 3, 4, 5]),
+               _node("tests/test_a.py::test_b", funcs=[0]),
+               _node("tests/test_a.py::test_c", funcs=[0, 1])])
+    # guarded -> fetch -> the test's lambda; the test -> guarded, _only_a.
+    payload["lazy"] = [[["f", 1], ["f", 2]], [["f", 2], ["f", 4]],
+                       [["f", 3], ["f", 1]], [["f", 3], ["f", 5]]]
+    _write_deps(report, 100, payload)
+    run = I.read_run(report, run_id=RUN_ID, expected_workers=1)
+    assert run.complete is True
+    funcs, _, _ = _names(run, "tests/test_a.py::test_b")
+    assert funcs == {"tests/conftest.py::guard"}
+    funcs, _, _ = _names(run, "tests/test_a.py::test_c")
+    assert funcs == {"tests/conftest.py::guard", "pkg/net.py::fetch",
+                     "tests/test_a.py::test_a"}
+    funcs, _, _ = _names(run, "tests/test_a.py::test_a")
+    assert "tests/test_a.py::_only_a" in funcs
+
+
 @pytest.mark.parametrize("lazy", [
     "edges", [["f", 0]], [[["f", 0], ["x", 1]]], [[["f", 0], ["f", 99]]],
     [[["d", 2], ["f", 1]]], [[["f", True], ["f", 1]]],

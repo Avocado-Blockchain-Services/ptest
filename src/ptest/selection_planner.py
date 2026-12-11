@@ -427,6 +427,23 @@ def _context_ids(ctx):
     return (list(ctx.functions), list(ctx.modules), list(ctx.data))
 
 
+def _paired_fixtures(deps, fids, run_id):
+    """Fixture rows for one record: its own run's row, else the N1 union row.
+
+    A fixture with neither is omitted (fixture record missing). An absent or
+    empty ``fixture_runs`` gives exactly the union map.
+    """
+    runs = getattr(deps, "fixture_runs", None) or {}
+    out = {}
+    for fid in fids:
+        record = runs.get((fid, run_id))
+        if record is None:
+            record = deps.fixtures.get(fid)
+        if record is not None:
+            out[fid] = record
+    return out
+
+
 def _context_paths(vocabulary, fixture_map, ctx, fids, lenient=False):
     """Resolve one context plus fixtures to path sets; None means corrupt.
 
@@ -697,8 +714,10 @@ def plan(inputs):
             node = usable[0]
         else:
             def distance(rec):
-                lenient = _context_paths(vocabulary, deps.fixtures, rec.deps,
-                                         list(rec.fixtures), lenient=True)
+                lenient = _context_paths(
+                    vocabulary,
+                    _paired_fixtures(deps, list(rec.fixtures), rec.run_id),
+                    rec.deps, list(rec.fixtures), lenient=True)
                 rid_ = rec.run_id
                 paths = ({p for p, _ in lenient[0]} | lenient[1]
                          | lenient[2] | ambient_paths[rid_] | {test_file})
@@ -715,17 +734,18 @@ def plan(inputs):
         _, stale_py, stale_data = stale_of[rid]
         analysis = per_run[rid]
         node_fids = list(node.fixtures)
-        missing_fixture = any(fid not in deps.fixtures for fid in node_fids)
-        own = _context_paths(vocabulary, deps.fixtures, node.deps, node_fids)
+        paired = _paired_fixtures(deps, node_fids, rid)
+        missing_fixture = any(fid not in paired for fid in node_fids)
+        own = _context_paths(vocabulary, paired, node.deps, node_fids)
         lenient = (own if own is not None else
-                   _context_paths(vocabulary, deps.fixtures, node.deps,
+                   _context_paths(vocabulary, paired, node.deps,
                                   node_fids, lenient=True))
         funcs, mods, data = lenient
         paths_of[nodeid] = {p for p, _ in funcs} | set(mods)
         fixture_opaque = False
         if not missing_fixture:
             for fid in node_fids:
-                if deps.fixtures[fid].deps.opaque:
+                if paired[fid].deps.opaque:
                     fixture_opaque = True
         opaque_why = None
         if missing_fixture:

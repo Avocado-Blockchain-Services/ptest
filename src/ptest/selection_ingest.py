@@ -300,21 +300,32 @@ def _parse_file(payload: object, *, pid: int, run_id: str) -> dict | None:
             "role": role, "worker_id": worker_id, "recording": recording,
             "workers": list(workers), "overflow": overflow, "tamper": tamper,
             "paths": list(paths),
-            "functions": [(item[0], item[1]) for item in functions],
+            "functions": [(item[0], item[1], item[2]) for item in functions],
             "ambient": ambient_ctx, "fixtures": parsed_fixtures,
             "nodes": parsed_nodes, "python": python,
             "inactive_reason": inactive}
 
 
-def _with_lazy(deps: ContextDeps,
-               lazy: dict[tuple, set[tuple]]) -> ContextDeps:
+def _with_lazy(deps: ContextDeps, seeds: set[tuple],
+               lazy: dict[tuple, set[tuple]],
+               func_of: dict[tuple, int]) -> ContextDeps:
     """``deps`` plus the state built under any code it ran, transitively.
 
     Edges come from every process of the run: state one worker built and
     the others reused (a template database guarded by a marker) belongs
     to every test that ran the code that builds it.
+
+    Graph nodes are code objects, not recorded names: a function is
+    ``("f", path, normalised qualname, first line)``, so a closure, a
+    lambda or a genexpr (all normalised to their enclosing function) does
+    not merge with the function it is defined in. ``seeds`` are the exact
+    codes the node or fixture ran; ``func_of`` maps a reached code back to
+    its recorded function id. A lambda or genexpr on the same line as its
+    enclosing ``def`` still shares that code (rare, and local to one
+    function); a callee an owner ran on its first run stays that owner's
+    state, so a test running the same owner keeps it.
     """
-    stack = [("f", num) for num in deps.functions if ("f", num) in lazy]
+    stack = [code for code in seeds if code in lazy]
     stack += [("m", num) for num in deps.modules if ("m", num) in lazy]
     if not stack:
         return deps
@@ -324,9 +335,9 @@ def _with_lazy(deps: ContextDeps,
             if state not in found:
                 found.add(state)
                 stack.append(state)
-    funcs = {num for kind, num in found if kind == "f"}
-    mods = {num for kind, num in found if kind == "m"}
-    datas = {num for kind, num in found if kind == "d"}
+    funcs = {func_of[code] for code in found if code[0] == "f"}
+    mods = {code[1] for code in found if code[0] == "m"}
+    datas = {code[1] for code in found if code[0] == "d"}
     return ContextDeps(
         functions=selection_ids((*deps.functions, *funcs)),
         modules=selection_ids((*deps.modules, *mods)),
@@ -364,6 +375,9 @@ def _merge(parsed: list[dict]) -> RunDependencies:
         return func_index[key]
 
     lazy: dict[tuple, set[tuple]] = {}
+    func_of: dict[tuple, int] = {}
+    node_codes: dict[str, set[tuple]] = {}
+    fixture_codes: dict[int, set[tuple]] = {}
     for item in parsed:
         recording = recording or item["recording"]
         if python is None and item["python"] is not None:
@@ -378,15 +392,31 @@ def _merge(parsed: list[dict]) -> RunDependencies:
         bad_data = {num for num, path in enumerate(file_paths)
                     if not selection_data_path(path)}
 
-        def remap(ctx: dict) -> ContextDeps:
+        def code_of(num: int) -> tuple | None:
+            """The exact code object of payload function ``num``."""
+            path_idx, raw, line = item["functions"][num]
+            if path_idx in bad_code:
+                return None
+            path = intern_path(file_paths[path_idx])
+            qualname = selection_normalize_qualname(raw)
+            if qualname is None:
+                return ("m", path)
+            code = ("f", path, qualname, line)
+            func_of[code] = intern_func(file_paths[path_idx], qualname)
+            return code
+
+        def remap(ctx: dict, codes: set[tuple]) -> ContextDeps:
             funcs_out: set[int] = set()
             modules_out: set[int] = set()
             opaque = bool(ctx["opaque"]) or tamper
             for num in ctx["functions"]:
-                path_idx, raw = item["functions"][num]
+                path_idx, raw, _line = item["functions"][num]
                 path = file_paths[path_idx]
                 if path_idx in bad_code:
                     opaque = True
+                code = code_of(num)
+                if code is not None and code[0] == "f":
+                    codes.add(code)
                 qualname = selection_normalize_qualname(raw)
                 if qualname is None:
                     # Module-level code: a module-body record.
@@ -413,7 +443,7 @@ def _merge(parsed: list[dict]) -> RunDependencies:
                 fixture_index[key] = len(fixture_keys)
                 fixture_keys.append(key)
             dense = fixture_index[key]
-            deps = remap(entry)
+            deps = remap(entry, fixture_codes.setdefault(dense, set()))
             if dense in merged_fixtures:
                 old = merged_fixtures[dense]
                 deps = ContextDeps(
@@ -429,7 +459,8 @@ def _merge(parsed: list[dict]) -> RunDependencies:
             index_of_file_fixture[num] = fixture_index[key]
 
         for entry in item["nodes"]:
-            deps = remap(entry)
+            deps = remap(entry, node_codes.setdefault(entry["nodeid"],
+                                                      set()))
             if not selection_nodeid_safe(entry["nodeid"]):
                 deps = ContextDeps(
                     functions=deps.functions, modules=deps.modules,
@@ -461,20 +492,14 @@ def _merge(parsed: list[dict]) -> RunDependencies:
                 if num in (bad_code if kind == "m" else bad_data):
                     return None
                 return (kind, intern_path(file_paths[num]))
-            path_idx, raw = item["functions"][num]
-            if path_idx in bad_code:
-                return None
-            qualname = selection_normalize_qualname(raw)
-            if qualname is None:
-                return ("m", intern_path(file_paths[path_idx]))
-            return ("f", intern_func(file_paths[path_idx], qualname))
+            return code_of(num)
 
         for owner_ref, state_ref in item.get("lazy", ()):
             owner, state = dense(owner_ref), dense(state_ref)
             if owner is not None and state is not None and owner != state:
                 lazy.setdefault(owner, set()).add(state)
 
-        ambient = remap(item["ambient"])
+        ambient = remap(item["ambient"], set())
         ambient_funcs.update(ambient.functions)
         ambient_modules.update(ambient.modules)
         ambient_data.update(ambient.data)
@@ -483,10 +508,15 @@ def _merge(parsed: list[dict]) -> RunDependencies:
     if lazy:
         merged_nodes = {
             nodeid: RecordedNode(nodeid=node.nodeid, outcome=node.outcome,
-                                 deps=_with_lazy(node.deps, lazy),
+                                 deps=_with_lazy(
+                                     node.deps,
+                                     node_codes.get(nodeid, set()),
+                                     lazy, func_of),
                                  fixtures=node.fixtures)
             for nodeid, node in merged_nodes.items()}
-        merged_fixtures = {key: _with_lazy(deps, lazy)
+        merged_fixtures = {key: _with_lazy(
+                               deps, fixture_codes.get(key, set()), lazy,
+                               func_of)
                            for key, deps in merged_fixtures.items()}
 
     return RunDependencies(

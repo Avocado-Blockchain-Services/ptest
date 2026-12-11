@@ -19,7 +19,10 @@ sets):
   ambient fingerprint (keyed MAC, nullable).
 * ``nodes``: up to ``SELECTION_RECORDS_PER_NODE`` rows per test, one per
   run (packed dep sets, outcome); primary key ``(nodeid, run_id)``.
-* ``fixture_deps``: per-(fixture, run) dep sets.
+* ``fixture_deps``: per-(fixture, run) dep sets. The snapshot exposes them
+  both per run (``fixture_runs``, which the planner pairs with each node's
+  chosen record) and as one union per fixture (``fixtures``, the fallback
+  for a fixture the chosen run has no row for).
 * ``demotions``: audit-demoted node ids keyed by test-file digest.
 * ``observers``: learned ``(nodeid, path)`` rows; ``kv`` also holds the
   gate marker (``last_gate_*``).
@@ -947,22 +950,29 @@ class SelectionStore:
             # N1: fixture_deps holds one row per (fixture, run), and a
             # narrowed re-record must not drop deps other retained runs'
             # nodes still rely on (a higher-scope fixture behaving
-            # differently per consumer, e.g. request.param). Merge every
-            # retained run's record into one union per fixture; opaque is
-            # sticky. Rows merge oldest-first so run_id names the newest
-            # contributing run deterministically.
+            # differently per consumer, e.g. request.param). The snapshot
+            # keeps every row per run in ``fixture_runs``: the planner
+            # pairs a node's chosen record with its own run's row, which
+            # keeps N1 (each run's nodes read that run's row) and lets a
+            # stale row from an older run stop reaching fresh records. The
+            # union per fixture (``fixtures``; opaque sticky) is only the
+            # fallback for a fixture the chosen run has no row for. Rows
+            # merge oldest-first so run_id names the newest contributing
+            # run deterministically.
             recorded_at_of = {row[0]: row[1] for row in run_rows}
             ordered = sorted(
                 fixture_rows,
                 key=lambda row: (recorded_at_of.get(row[1], float("-inf")),
                                  row[1]))
             fixtures_out: dict[int, FixtureRecord] = {}
+            fixture_runs: dict[tuple[int, str], FixtureRecord] = {}
             for fixture_id, run_id, deps in ordered:
                 if fixture_id in fixture_key_of:
                     dense = fixture_index[fixture_key_of[fixture_id]]
                     record = FixtureRecord(
                         fixture=dense, run_id=run_id,
                         deps=remap(_unpack_ctx(deps)))
+                    fixture_runs[(dense, run_id)] = record
                     prev = fixtures_out.get(dense)
                     fixtures_out[dense] = record if prev is None else \
                         FixtureRecord(
@@ -987,7 +997,8 @@ class SelectionStore:
                     fixture_index.items(), key=lambda item: item[1])))
             return DependencySnapshot(
                 vocabulary=vocabulary, runs=runs, nodes=nodes,
-                fixtures=fixtures_out, demotions=dict(demotions),
+                fixtures=fixtures_out, fixture_runs=fixture_runs,
+                demotions=dict(demotions),
                 records=records,
                 observers={key: frozenset(value)
                            for key, value in learned.items()},
