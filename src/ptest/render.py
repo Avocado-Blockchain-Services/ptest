@@ -1205,6 +1205,7 @@ def render_json(document: C.PublicDocument) -> bytes:
         raise TypeError("render_json requires PublicDocument")
     return C.encode_public_document(
         document.kind, document.data, error=document.error, domain=document.domain,
+        next_action=document.next_action,
     )
 
 

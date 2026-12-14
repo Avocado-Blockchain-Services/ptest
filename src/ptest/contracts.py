@@ -27,7 +27,7 @@ from typing import Protocol
 
 from .checklist import CATALOG as _CHECKLIST_CATALOG
 
-PTEST_VERSION = "0.7.7"
+PTEST_VERSION = "0.8.0"
 SCHEMA_VERSION = 1
 PROTOCOL_VERSION = 1
 GUARD_PROTOCOL_VERSION = 2
@@ -1170,6 +1170,91 @@ class ShadowComparison:
                 "comparison.expected_quarantine must be SelectionQuarantine or None")
 
 
+class NextActionKind(str, Enum):
+    """The closed action vocabulary of the final ``ptest: next:`` line (0.8.0)."""
+    CONTINUE = "continue"
+    FIX_FAILURES = "fix-failures"
+    FIX_SETUP = "fix-setup"
+    FIX_COMMAND = "fix-command"
+    RERUN_ONCE = "rerun-once"
+    REPORT = "report"
+    RUN = "run"
+    TELL_USER = "tell-user"
+
+
+#: Monorepo aggregation precedence, strongest first.
+NEXT_ACTION_PRECEDENCE: tuple = (
+    NextActionKind.TELL_USER, NextActionKind.FIX_COMMAND,
+    NextActionKind.FIX_SETUP, NextActionKind.FIX_FAILURES,
+    NextActionKind.REPORT, NextActionKind.RUN, NextActionKind.RERUN_ONCE,
+    NextActionKind.CONTINUE,
+)
+NEXT_ACTIONS_WITH_COMMAND = frozenset({
+    NextActionKind.FIX_FAILURES, NextActionKind.FIX_SETUP, NextActionKind.RUN})
+NEXT_FIX_COMMAND = "ptest"
+NEXT_RUN_COMMAND_PATTERN = re.compile(
+    r"ptest doctor --fix|ptest release [0-9a-f]{32}")
+NEXT_REASON_MAX_CHARS = 79
+
+
+@dataclass(frozen=True, kw_only=True)
+class NextAction:
+    """One decided next step: an action, a constant-template command, a reason."""
+    action: NextActionKind
+    command: str | None
+    reason: str
+
+    def __post_init__(self) -> None:
+        action = _check_enum("next_action.action", self.action, NextActionKind)
+        object.__setattr__(self, "action", action)
+        if self.command is not None and not isinstance(self.command, str):
+            raise TypeError("next_action.command must be str or None")
+        if (action in NEXT_ACTIONS_WITH_COMMAND) != (self.command is not None):
+            raise ValueError(
+                "next_action.command is set exactly for fix-failures, "
+                "fix-setup and run")
+        if action in (NextActionKind.FIX_FAILURES, NextActionKind.FIX_SETUP):
+            if self.command != NEXT_FIX_COMMAND:
+                raise ValueError("next_action.command must be the fix command")
+        elif action is NextActionKind.RUN:
+            if not NEXT_RUN_COMMAND_PATTERN.fullmatch(self.command):
+                raise ValueError("next_action.command is not a run template")
+        if not isinstance(self.reason, str):
+            raise TypeError("next_action.reason must be str")
+        if not 1 <= len(self.reason) <= NEXT_REASON_MAX_CHARS:
+            raise ValueError("next_action.reason must be 1..79 characters")
+        if not self.reason.isprintable():
+            raise ValueError("next_action.reason must be printable")
+
+
+def next_action_dict(value: NextAction) -> dict:
+    """The public ``next_action`` object: exactly action, command, reason."""
+    if not isinstance(value, NextAction):
+        raise TypeError("next_action_dict requires NextAction")
+    return {"action": value.action.value, "command": value.command,
+            "reason": value.reason}
+
+
+def next_action_from_dict(value: object) -> NextAction:
+    """Validate-then-project a public ``next_action`` object.
+
+    Reads exactly action, command and reason; any other key is dropped.
+    """
+    if not isinstance(value, dict):
+        raise _invalid("report-invalid", "next_action must be an object")
+    for key in ("action", "command", "reason"):
+        if key not in value:
+            raise _invalid("report-invalid", f"next_action is missing {key!r}")
+    action = value["action"]
+    if not isinstance(action, str):
+        raise _invalid("report-invalid", "next_action.action must be a string")
+    try:
+        return NextAction(action=action, command=value["command"],
+                          reason=value["reason"])
+    except (TypeError, ValueError):
+        raise _invalid("report-invalid", "next_action is invalid") from None
+
+
 @dataclass(frozen=True, kw_only=True)
 class RunRequest:
     mode: Mode
@@ -1202,9 +1287,15 @@ class RunRequest:
     # Plan-time selection report of an iteration run (None for --full and
     # literal scopes). Never persisted.
     selection: SelectionReport | None = None
+    # In-process only, never persisted: uncommitted config paths were found for
+    # this invocation (set by cli, read by operations; spec row 1).
+    config_uncommitted: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "mode", _check_enum("request.mode", self.mode, Mode))
+        object.__setattr__(self, "config_uncommitted",
+                           _check_bool("request.config_uncommitted",
+                                       self.config_uncommitted))
         object.__setattr__(self, "argv", _check_argv_tokens("request.argv", self.argv, allow_empty=True))
         if self.base is not None:
             _check_str("request.base", self.base)
@@ -2167,8 +2258,16 @@ class RunResult:
     #: In-process only (0.7.6 G2/G3): never serialized, absent on joined runs.
     failures: FailureEvidence | None = field(default=None, compare=False,
                                              repr=False)
+    #: In-process only (0.8.0): the decided next step. Never part of
+    #: serialize_run_result or history summaries; --result-json carries it in
+    #: the envelope instead.
+    next_action: NextAction | None = field(default=None, compare=False,
+                                           repr=False)
 
     def __post_init__(self) -> None:
+        if self.next_action is not None and not isinstance(
+                self.next_action, NextAction):
+            raise TypeError("result.next_action must be NextAction or None")
         _check_hex("result.run_id", self.run_id, 32)
         _check_hex("result.project_id", self.project_id, 32)
         _check_hex("result.checkout_id", self.checkout_id, 32)
@@ -3080,10 +3179,16 @@ class PublicDocument:
     domain: dict | None
     data: dict | None
     error: Problem | None
+    next_action: NextAction | None = None
 
     def __post_init__(self) -> None:
         if self.kind not in PUBLIC_KINDS:
             raise ValueError(f"document kind {self.kind!r} is not public")
+        if self.next_action is not None:
+            if not isinstance(self.next_action, NextAction):
+                raise TypeError("document.next_action must be NextAction or None")
+            if self.kind != "run":
+                raise ValueError("next_action is carried by run documents only")
         _check_str("document.ptest_version", self.ptest_version)
         if self.domain is not None and not isinstance(self.domain, dict):
             raise TypeError("document.domain must be a dict or None")
@@ -3097,7 +3202,8 @@ class PublicDocument:
 
 def encode_public_document(kind: str, data: dict | None, *,
                            error: Problem | None = None,
-                           domain: dict | None = None) -> bytes:
+                           domain: dict | None = None,
+                           next_action: NextAction | None = None) -> bytes:
     """Serialize one public JSON document with explicit allowlisted fields.
 
     Success payloads run through the same validate-then-project authority
@@ -3111,6 +3217,11 @@ def encode_public_document(kind: str, data: dict | None, *,
         raise TypeError("error must be Problem or None")
     if error is not None and data is not None:
         raise ValueError("error documents carry a null payload")
+    if next_action is not None:
+        if not isinstance(next_action, NextAction):
+            raise TypeError("next_action must be NextAction or None")
+        if kind != "run":
+            raise ValueError("next_action is carried by run documents only")
     domain = _validate_domain(domain)
     if error is None:
         if not isinstance(data, dict):
@@ -3130,6 +3241,8 @@ def encode_public_document(kind: str, data: dict | None, *,
             "retryable": error.retryable,
         },
     }
+    if next_action is not None:
+        envelope["next_action"] = next_action_dict(next_action)
     return (json.dumps(envelope, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
 
 
@@ -4733,8 +4846,12 @@ def decode_public_document(raw: bytes | str | bytearray) -> PublicDocument:
             raise _invalid("report-invalid", "success documents carry an object payload")
         _PAYLOAD_VALIDATORS[kind](data)
         data = _PROJECTORS[kind](data)
+    next_action = None
+    if kind == "run" and envelope.get("next_action") is not None:
+        next_action = next_action_from_dict(envelope["next_action"])
     return PublicDocument(kind=kind, ptest_version=ptest_version,
-                          domain=domain, data=data, error=error)
+                          domain=domain, data=data, error=error,
+                          next_action=next_action)
 
 
 def _check_nesting(value: object, limit: int, depth: int = 0) -> None:
@@ -5073,7 +5190,28 @@ def decode_launch_manifest(data: bytes | bytearray) -> LaunchManifest:
                        "manifest body failed validation") from None
 
 
+def _next_action_schema() -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string",
+                       "enum": [kind.value for kind in NextActionKind]},
+            "command": {"type": ["string", "null"]},
+            "reason": {"type": "string", "minLength": 1,
+                       "maxLength": NEXT_REASON_MAX_CHARS},
+        },
+        "required": ["action", "command", "reason"],
+    }
+
+
 def _envelope_schema(kind: str, data_schema: dict) -> dict:
+    schema = _base_envelope_schema(kind, data_schema)
+    if kind == "run":
+        schema["properties"]["next_action"] = _next_action_schema()
+    return schema
+
+
+def _base_envelope_schema(kind: str, data_schema: dict) -> dict:
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": f"ptest public document: {kind}",

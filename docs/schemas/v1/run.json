@@ -789,6 +789,40 @@
       "const": "run",
       "type": "string"
     },
+    "next_action": {
+      "properties": {
+        "action": {
+          "enum": [
+            "continue",
+            "fix-failures",
+            "fix-setup",
+            "fix-command",
+            "rerun-once",
+            "report",
+            "run",
+            "tell-user"
+          ],
+          "type": "string"
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "maxLength": 79,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "command",
+        "reason"
+      ],
+      "type": "object"
+    },
     "ptest_version": {
       "type": "string"
     },
