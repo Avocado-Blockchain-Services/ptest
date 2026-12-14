@@ -357,3 +357,8 @@ Honest closing — implemented: all three findings. Verified: suites above
 with observed outputs. Not verified: `ptest --full` (orchestrator's gate).
 Deferred: nothing. Confidence: high — narrow diff, regression tests proven
 red-before/green-after, adjacent suites green.
+
+## Fix pass: tasks>=1 for dispatched outcomes
+- remote_merge.py RemoteOutcome.__post_init__: added `elif self.tasks < 1: raise ValueError` for every exit_code != EXIT_NO_TESTS.
+- test_remote_merge.py test_outcome_rejects_disallowed: four tasks=0 rows (PASSED/79, FAILED/1, INCOMPLETE/70 report-invalid, CANCELLED/130).
+- `ptest --base feature/remote-fake-queue`: 171 passed; final line `ptest: next: continue`.

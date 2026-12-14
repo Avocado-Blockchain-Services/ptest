@@ -1,90 +1,41 @@
-# Context pack — fixture rows paired with the chosen record's run
+# Context pack — ptest 0.9.0 remote fake queue (stage 1)
 
-Worktree: /home/ingmar/worktrees/ptest/cc-fixture-run-pairing/ptest
-Branch: feature/fixture-run-pairing (off LOCAL feature/lazy-edge-inflation @ 1a717f5)
-Full brief: .pipeline/progress.md (first line). Read AGENTS.md and docs/ptest-agent.md.
+Worktree: /home/ingmar/worktrees/ptest/cc-remote-fake-queue/ptest  (branch feature/remote-fake-queue, off local main 8bb7145)
+.pipeline/progress.md and this file are working state: NEVER stage or commit them (.pipeline/ is partly tracked; add files by name).
 
-## Files this feature touches
+## Specs (read both; amendment wins)
+- docs/superpowers/specs/2026-10-02-remote-fake-queue-design.md   (base: §1 activation, §2 plan, §3 pack, §4 queue+fake, §5 merge, §6 output, negative contracts, acceptance 1-8)
+- docs/specs/2026-12-14-ptest-0.9.0-remote-fake-queue.md          (M1-M10: separate RemoteOutcome type, no RunResult; extra refused flags; extra untouched stores; fixed next: line; constants; run dir; help/changelog; acceptance 9-13)
+Keep it simple: development mode only. No network, no GCP, no coordinator slot, no [setup].
 
-- `src/ptest/contracts.py` — `DependencySnapshot` (~line 1774). Add a per-run fixture
-  mapping with a default that keeps every existing constructor valid, e.g.
-  `fixture_runs: Mapping[tuple[int, str], FixtureRecord] = field(default_factory=dict)`
-  keyed (dense fixture id, run_id). Keep `fixtures` (the N1 union) unchanged.
-  Empty mapping => planner behaves exactly as today (union for every fixture).
-- `src/ptest/selection_store.py` — `SelectionStore.snapshot()`, N1 block (~lines 947-990).
-  While building the union, also record each row as `fixture_runs[(dense, run_id)]`
-  (raw per-run record, no merging). Schema already has
-  `fixture_deps PRIMARY KEY(fixture_id, run_id)` (~line 172): no schema change, no
-  `SELECTION_PROTOCOL` bump ("ptest-selection-v1", contracts.py ~1373).
-- `src/ptest/selection_planner.py` — node loop (~lines 690-730):
-  - R22 `distance(rec)`: `_context_paths(vocabulary, deps.fixtures, rec.deps, ...)`
-    must use a fixture map paired to `rec.run_id`.
-  - chosen record: `missing_fixture`, `own`, `lenient`, `fixture_opaque` must read the
-    map paired to `node.run_id`.
-  - Pairing rule per fixture id fid and run R: `deps.fixture_runs.get((fid, R))`, else
-    `deps.fixtures.get(fid)` (union fallback), else missing (today's
-    `_FIXTURE_REASON`). Opaque comes from whichever record was picked.
-  - `_context_paths(vocabulary, fixture_map, ...)` (~line 430) takes any mapping; a small
-    helper building `{fid: record}` per (node fids, run) is enough. Nested calls pass
-    `fids=()`, so no recursion concern.
-  - Other readers of `snapshot.fixtures`: none in selection_engine / status / report
-    (grep `\.fixtures` in src/ptest confirmed only planner lines 700-728 read the
-    snapshot union). Store lines ~1158-1464 read `RunDependencies.fixtures` (ingest
-    side), not the snapshot — leave them alone.
-- `tests/ng/test_selection_planner.py` — new regression tests (helper `SNAP` at ~line 151
-  builds `fixtures={f.fixture: f for f in fixtures}`; extend it with an optional
-  per-run argument WITHOUT changing existing calls' behaviour). Section "Fixtures (N1)"
-  ~line 912; "R22 / R23 chosen record" ~line 2715 (`_two_record_case` pattern).
-- `tests/ng/test_selection_store.py` — `test_snapshot_unions_fixture_rows_across_runs`
-  (~line 1150) stays as is (union kept); add a sibling asserting `fixture_runs` carries
-  each run's own row (RUN_A has funcs [0,1], RUN_B has [0]).
+## Runner and test commands (ptest repo: root has .ptest.toml)
+- runner: ptest. Read docs/ptest-agent.md before touching tests. Never pytest directly.
+- after each edit, from the worktree root: `ptest`  (bare; runs the tests the change reaches)
+- one file / folder:                          `ptest tests/ng/test_remote_plan.py`
+- the ONE integrated gate, Verify phase only, once at the end: `ptest --full`  (never per task)
+- never add --workers/--timeout/--queue-timeout; never pipe ptest output; follow the final `ptest: next:` line.
+- coverage command / coverage gate / install command: none (ptest owns setup).
+- localOnlyPaths: [] . No DB migrations (no migration head).
+- after source changes: `graphify update .` in the worktree.
 
-Required tests (each names its oracle in its docstring):
-1. stickiness regression (fails before fix): old run r-old fixture row holds X; newer
-   r-new row lacks X; node's chosen record is r-new; change X => node NOT selected via
-   fixture.
-2. fallback: chosen run has no row for a referenced fixture => union used.
-3. N1: older run's node (chosen record r-old) still selected by X after narrowed r-new.
-4. opaque: opaque row in run R makes R's nodes opaque; a non-opaque row in R for a node
-   of R is not made opaque by another run's opaque row.
-5. R22 distance uses the paired rows (a stale path only in another run's fixture row
-   must not move the chosen record).
-Plus one store-level test that the snapshot exposes per-run rows.
+## Precedent to imitate
+- src/ptest/next_action.py + tests/ng/test_next_action.py : small pure module, C.NextAction, `_cut` reason bound (C.NEXT_REASON_MAX_CHARS = 79), table-driven tests with named oracles. New remote_* modules follow this style (small, pure where possible, frozen dataclasses, `from . import contracts as C`).
 
-## Precedent file to imitate
+## Files this feature touches (and owner task)
+New modules (src/ptest/):
+- remote_plan.py      T1  planner: test roots dedupe, units, python_files/norecursedirs via review_context.py's pytest-config reader (_pytest_config_options ~L1301, default patterns ~L1370), weights, N = clamp(ceil(W/T),1,MAX_TASKS), greedy LPT packing, scan-limit refusal, empty suite. Constants TARGET_TASK_WEIGHT_MEASURED_S=240, TARGET_TASK_WEIGHT_COUNTED=400, MAX_TASKS=32.
+- history.py (edit)   T1  add ONLY `read_baseline_file_weights(domain, checkout) -> dict[str, float] | None` using `_open_store_read_only` (~L814) and `_inventory_from_dict` (~L1193); never writes; None on any error. Do NOT use read_history.
+- remote_pack.py      T2  source.tar build (git tracked + untracked-not-ignored; exclusions .env*/.venv/node_modules/.git/gitlinks/devices/FIFOs/sockets; symlink rules; member-name normalisation; sha256; freshness re-snapshot -> changed-during-run; bounds via contracts input limits / source.py _MAX_FILES -> scan-limit; unsafe-path refusal), run dir `<state domain>/remote/<run id>/` mode 0700, deletion at end, dead-owner reclaim reusing the existing pid+birth proof (leases.py / scheduler.py owner_pid+owner_birth) — do not write a second one.
+- remote_queue.py     T3  Queue protocol (submit/status/results/cancel), Job (buckets as `tuple[tuple[str, ...], ...]` file lists + per-bucket static test counts + tar path + sha256 + deadline), per-task result document, FakeQueue, PTEST_REMOTE_FAKE scenario parser (pass, fail:i, lost:i, hang:i, malformed:i, wrong-hash:i, wrong-files:i, delay:s).
+- remote_merge.py     T3  task-result validation, verdict precedence table (130 > 70 > 1 > 79), frozen `RemoteOutcome` (status, exit_code, reason, task counts, failed ids; no serializer), and the fixed next: decision as C.NextAction (dispatched: `report · simulated <verdict>: the code was not tested`; empty suite: `report · simulated: no test files found`).
+- remote.py           T4  orchestration: activation check (PTEST_REMOTE, CLI --full with no paths), refused flags (--workers, --no-setup, --cov, --result-json, --shadow, --queue-timeout -> exit 2 naming the flag), plan->pack->submit->wait (progress ~15 s, deadline via operations.resolve_compound_timeout ~L166, Ctrl-C -> cancel, 130)->merge->output lines (base §6), run-dir cleanup.
+- cli.py (edit)       T4  enter remote path in `_main` (~L4576) after config load, before the local full-run paths (standalone and monorepo `if parsed.full:` ~L4641); make `_end`/_Ledger (~L3621) print the remote next: line and NOT read/write next-outcome.json; no _note_run, no _execute for simulated children; monorepo total per base §6 + M7 (monorepo.execute_full, _emit_monorepo_total, next_action.aggregate).
+New tests (tests/ng/): test_remote_plan.py (T1), test_remote_pack.py (T2), test_remote_queue.py + test_remote_merge.py (T3), test_remote_cli.py (T4: activation, refusals, every scenario e2e, Ctrl-C, never-a-real-green byte snapshots of history db, verified.json, lastgreen dir, full-lease.json, selection.db, next-outcome.json + writers patched to raise, monorepo pytest+vitest, unset-PTEST_REMOTE unchanged).
+Version/docs (T5): pyproject.toml, src/ptest/contracts.py (PTEST_VERSION line only), uv.lock, tests/ng/test_contracts.py, tests/ng/test_acceptance.py, tests/ng/test_next_action.py (version pins), tests/ng/test_agent_assessment_contract.py (DOCTOR_GOLDEN_SHA256 / DOCTOR_ERROR_GOLDEN_SHA256 re-recorded: only the version changed), docs/changelog.md (0.9.0 entry), src/ptest/help.py (one env entry, near PTEST_STATE_DIR ~L38). Precedent: commit 6303cb3 (0.8.1 bump).
+MUST NOT change: docs/ptest-agent.md, src/ptest/resources/repository-agent-guide.md, next-outcome/selection/history writers' behaviour when PTEST_REMOTE is unset.
 
-`tests/ng/test_selection_planner.py` (VB/NODE/RUN/FIX/SNAP/INP helpers, `_plan`,
-`_two_record_case`); source style follows the existing N1 block in
-`src/ptest/selection_store.py`.
-
-## Runner and exact commands (ptest repo)
-
-- runner: ptest (root `.ptest.toml` committed on the base branch)
-- after each edit, from the worktree root: `ptest --base feature/lazy-edge-inflation`
-  (bare `ptest` semantics, scoped to this branch's changes)
-- one file: `ptest tests/ng/test_selection_planner.py`
-- never `--cov`, never `--full` inside a task, never a raw pytest; never add
-  `--workers/--timeout`. Do not pipe output through grep/tail/head.
-- the ONE integrated gate, at chain end by Verify: `ptest --full`
-- after source changes: `graphify update .`
-
-## Validation (planning only, after tests are green)
-
-`uv run --project /home/ingmar/worktrees/ptest/cc-fixture-run-pairing/ptest python
-/tmp/claude-1000/s/950455282759/scratchpad/probe.py
-/tmp/claude-1000/s/950455282759/scratchpad/selprobe
-/home/ingmar/worktrees/persea/cc-approval-ambiguous/persea
-/tmp/claude-1000/s/950455282759/scratchpad/selprobe/changed.txt`
-— must not crash; report the selected count. Store copy is read-only; existing node
-records are still inflated, so a large count is expected. Never run persea tests or
-ptest against persea.
-
-## localOnlyPaths
-
-`.pipeline/progress.md`, `.pipeline/context-pack.md` — tracked historical files
-overwritten as working state and marked skip-worktree in this worktree. Never stage or
-commit them (no `git add -A`, no `git add .pipeline`).
-
-## Migrations
-
-None (SQLite selection store schema unchanged; no DB migrations in this repo).
+## Ownership notes (settled at setup)
+- Problem codes unsafe-path, scan-limit, changed-during-run, report-invalid, execution-timeout already exist in contracts.py: reuse them via C.Problem / cli._problem. No task except T5 edits contracts.py (T5: the PTEST_VERSION line only). RemoteOutcome lives in remote_merge.py, not contracts.py.
+- No other 0.8.1 pins exist outside the T5 file list (comments in operations/progress/selection_engine/source mention 0.8.1 historically; leave them).
+- T5 runs `uv lock` in its own worktree; never copy the parent checkout's modified uv.lock.
+- Order: T1, T2, T3, T5 start at once; T4 forks after T1-T3 are merged into the chain branch.
