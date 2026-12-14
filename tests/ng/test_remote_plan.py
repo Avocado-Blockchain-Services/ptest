@@ -175,15 +175,42 @@ def test_n_capped_at_max_tasks_and_at_unit_count(tmp_path):
     assert len(capped.buckets) == 2  # min(ceil(20000/240)=84 -> 32, 2 units)
 
 
-def test_heavy_unit_gets_own_bucket_and_is_not_split(tmp_path):
-    heavy = [_write(tmp_path, f"t/heavy/test_{i}.py", tests=300) for i in range(3)]
+def test_heavy_single_file_gets_own_bucket_and_is_not_split(tmp_path):
+    """A file is never split; a file heavier than the target gets its own bucket."""
+    heavy = _write(tmp_path, "t/heavy/test_big.py", tests=900)
     light = [_write(tmp_path, f"t/l{i}/test_x.py", tests=1) for i in range(4)]
-    plan = _plan(tmp_path, ["t"], heavy + light)
-    holders = [b for b in plan.buckets if any(f in b for f in heavy)]
-    assert len(holders) == 1 and set(heavy) <= set(holders[0])  # never split
+    plan = _plan(tmp_path, ["t"], [heavy, *light])
+    holders = [b for b in plan.buckets if heavy in b]
+    assert len(holders) == 1 and holders[0] == (heavy,)
     assert len(plan.buckets) == math.ceil((900 + 4) / 400) == 3
-    # LPT: the heavy unit alone defines the heaviest bucket
     assert max(plan.weights) == 900.0 and sorted(plan.weights)[:2] == [2.0, 2.0]
+
+
+def test_folder_heavier_than_the_target_splits_into_its_files(tmp_path):
+    """0.9.1 (amendment M11): a folder over the target is split by file, so a
+    suite that lives in one folder still spreads across tasks."""
+    files = [_write(tmp_path, f"tests/ng/test_{i:02}.py", tests=100) for i in range(12)]
+    plan = _plan(tmp_path, ["tests"], files)
+    assert len(plan.buckets) == math.ceil(1200 / 400) == 3
+    assert sorted(_all(plan)) == sorted(files) and len(set(_all(plan))) == 12
+    assert plan.weights == (400.0, 400.0, 400.0)
+    # each file is passed to pytest as itself, never the whole folder
+    assert all(u.startswith("tests/ng/test_") for t in plan.units for u in t)
+    assert plan == _plan(tmp_path, ["tests"], list(reversed(files)))
+
+
+def test_folder_split_uses_measured_weights_and_dot_root(tmp_path):
+    files = [_write(tmp_path, f"test_{i}.py") for i in range(4)]
+    weights = {f: 200.0 for f in files}
+    plan = _plan(tmp_path, ["."], files, weights)
+    assert plan.measured and len(plan.buckets) == math.ceil(800 / 240) == 4
+    assert sorted(_all(plan)) == sorted(files)
+
+
+def test_folder_at_or_under_the_target_stays_one_unit(tmp_path):
+    files = [_write(tmp_path, f"t/a/test_{i}.py", tests=100) for i in range(4)]
+    plan = _plan(tmp_path, ["t"], files)
+    assert plan.units == (("t/a",),) and len(plan.buckets) == 1
 
 
 def test_lpt_ties_break_by_path_then_lowest_bucket(tmp_path):

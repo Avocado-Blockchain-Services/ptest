@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.1
+
+- Remote fake queue: a test folder heavier than one task's target is now
+  split into one unit per test file (each passed to pytest as that file), so
+  a suite that lives in a single folder spreads across tasks instead of
+  planning to one. A single file is still never split. Development mode
+  only (`PTEST_REMOTE=fake`); nothing changes without it.
+
 ## 0.9.0
 
 - New, development only: `PTEST_REMOTE=fake ptest --full` plans the split of

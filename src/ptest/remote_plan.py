@@ -175,6 +175,16 @@ def build_plan(root: Path, test_roots: Sequence[str], files: Sequence[str], *,
               else float(TARGET_TASK_WEIGHT_COUNTED))
     unit_weight = {key: sum(file_weight[p] for p in members)
                    for key, (_a, members) in units.items()}
+    # 0.9.1 (amendment M11): a unit heavier than one task's target is split
+    # into one unit per test file, passed to pytest as that file. A file is
+    # never split. Without this a suite in one folder plans to one task.
+    for key in [k for k in units
+                if len(units[k][1]) > 1 and unit_weight[k] > target]:
+        _args, members = units.pop(key)
+        del unit_weight[key]
+        for path in members:
+            units[path] = ((path,), [path])
+            unit_weight[path] = file_weight[path]
     total = sum(unit_weight.values())
     wanted = min(max(1, min(MAX_TASKS, math.ceil(total / target))), len(units))
 
