@@ -33,6 +33,9 @@ _PHASE = "remote"
 _READ_LIMIT = 8 * 1024 * 1024
 _CONFIG_LIMIT = 1024 * 1024
 _TEST_DEF = re.compile(r"^[ \t]*(async[ \t]+)?def[ \t]+test", re.MULTILINE)
+# Ceiling for one measured file weight (seconds, ~31 years): finite values from
+# a damaged store could otherwise sum to infinity and crash the task count.
+_MAX_FILE_WEIGHT_S = 1e9
 _COUNT_TO_SECONDS = TARGET_TASK_WEIGHT_MEASURED_S / TARGET_TASK_WEIGHT_COUNTED
 
 
@@ -161,7 +164,7 @@ def build_plan(root: Path, test_roots: Sequence[str], files: Sequence[str], *,
 
     counts = {path: _file_count(root, path)
               for _args, members in units.values() for path in members}
-    usable = {path: float(value) for path, value in (weights or {}).items()
+    usable = {path: min(float(value), _MAX_FILE_WEIGHT_S) for path, value in (weights or {}).items()
               if path in counts and _usable(value)}
     measured = bool(usable)
     file_weight = {

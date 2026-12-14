@@ -233,6 +233,16 @@ def test_unusable_weights_fall_back_to_counted_without_failing(tmp_path, weights
     assert plan.measured is False and plan.weights == (3.0,)
 
 
+def test_finite_weights_that_sum_to_infinity_still_give_a_valid_plan(tmp_path):
+    # oracle: M5 "never fail the run over a weight"; each value is finite, the sum is not
+    files = [_write(tmp_path, f"t/{d}/test_x.py") for d in "abcde"]
+    plan = _plan(tmp_path, ["t"], files, {f: 1e308 for f in files})
+    assert plan.measured is True
+    assert 1 <= len(plan.buckets) <= P.MAX_TASKS
+    assert all(math.isfinite(w) for w in plan.weights)
+    assert sorted(f for b in plan.buckets for f in b) == sorted(files)
+
+
 def test_unreadable_test_file_counts_one(tmp_path):
     _write(tmp_path, "t/a/test_real.py", tests=5)
     (tmp_path / "t/a").joinpath("test_link.py").symlink_to("test_real.py")
