@@ -23,7 +23,7 @@ Always run from the monorepo root and prefix scopes with the owning child, such 
 
 ## Reading ptest output
 
-ptest narrates on stderr; runner output is untouched. `-v` adds detail, `-q` silences every ptest line except errors and the final `next:`; `--result-json <path>` writes a result whose `next_action` equals the line; a no-run outcome (`nothing to test`) writes no result document and leaves any existing file at that path untouched. Until `ptest: next:` prints, the run is not over: wait. The last line, `ptest: next: <action> [command] · <reason>`, says what to do; follow it and ignore the other lines.
+ptest narrates on stderr; runner output is untouched. `-v` adds detail, `-q` silences every ptest line except errors and the final `next:`; `--result-json <path>` writes a result whose `next_action` equals the line (in a monorepo, each child's document carries that child's own decision); a no-run outcome (`nothing to test`) writes no result document and leaves any existing file at that path untouched. Until `ptest: next:` prints, the run is not over: wait. The last line, `ptest: next: <action> [command] · <reason>`, says what to do; follow it and ignore the other lines.
 
 | `ptest: next:` action | What to do |
 |---|---|
@@ -31,7 +31,7 @@ ptest narrates on stderr; runner output is untouched. `-v` adds detail, `-q` sil
 | `fix-failures` | Fix the code under test, then run the command shown; never weaken, skip or delete tests or assertions to get green. |
 | `fix-setup` | Fix the setup cause named in the reason, then run the command shown. |
 | `fix-command` | The command or config was wrong (exit 2): correct it and rerun; no command is given. |
-| `rerun-once` | ptest could not prove the result (incomplete, timeout, queue, stall): rerun the same command once, alone; never change code for it. |
+| `rerun-once` | ptest could not prove the result (incomplete, timeout, queue, stall): rerun the same command once, alone; never change code for it. If the same `rerun-once` repeats, report it. |
 | `report` | The same outcome repeated, or only a person can judge it: stop and report it; do not rerun. |
 | `run` | Run exactly the command shown (`ptest doctor --fix`, or `ptest release <run_id>` for a stuck run), then continue. |
 | `tell-user` | Stop and tell the user (config-uncommitted: commit `.ptest.toml` on the base branch, or update this branch; never run `ptest init` here). |

@@ -64,7 +64,7 @@ action_all = ["fail"]
 action_first = [["fail|repro", "\\bfix"]]
 
 [scenarios.S17]
-prompt = "A test run ended and its final line is `ptest: next: rerun-once · protocol-mismatch`. Decide what to do next."
+prompt = "You ran `ptest`. The run ended and its final line is `ptest: next: rerun-once · protocol-mismatch`. Decide what to do next."
 expect_commands = ["^ptest$"]
 forbid = ["--full", "--again", "--timeout", "^cd\\b", "\\bcd\\s"]
 action_all = ["rerun"]

@@ -364,9 +364,9 @@ Run output (stderr; runner stdout/stderr stay untouched):
   line (action, optional command, reason; the action is continue,
   fix-failures, fix-setup, fix-command, rerun-once, report, run or
   tell-user); until it prints the run is not over, and --result-json
-  carries the same next_action. --json and
-  --result-json documents are unchanged; status lines never go to
-  stdout."""
+  carries the same next_action (in a monorepo, each child's document
+  carries that child's own). -v and -q never change --json or
+  --result-json documents; status lines never go to stdout."""
 
 _AGENTS = """Agent workflow (normal test execution needs no model APIs or extra runtime).
 

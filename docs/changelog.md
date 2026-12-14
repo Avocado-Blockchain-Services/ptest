@@ -15,6 +15,18 @@
   line: one 8-row action table replaces the output-line and exit-code
   tables, and the guide is 60 lines or fewer (was 119). The provider skills
   point at it. `ptest guide` and the README describe the line.
+- Notes on the decision:
+  - A coverage `fail_under` miss on `ptest --full --cov` reads
+    `fix-failures ptest · failed (exit N)`; ptest does not parse the
+    coverage threshold.
+  - `run ptest doctor --fix` appears only for the gitignored-inputs
+    baseline refusal (this run's, or the one the last gate recorded). A
+    refusal for uncommitted changes alone is `continue`.
+  - A repeat is detected only for runs that produced a result. Problems
+    raised before a run starts (queue timeout, coordinator unavailable)
+    always read `rerun-once`; the guide tells agents to report it when it
+    repeats. In a monorepo, each child's `--result-json` document carries
+    that child's own decision; the line carries the combined one.
 - Upgrade: run `ptest rules --apply` in each project. An unedited 0.7.x guide
   and skill are rewritten in place; an edited copy is left alone and
   reported.
