@@ -1109,6 +1109,8 @@ def _replace(root: Path, path: Path, text: str, *, mode: int,
 # hashes to the entry below it. See
 # ``test_every_shipped_guide_version_hashes_into_previous_set``.
 _PREVIOUS_GUIDE_SHA256S = frozenset({
+    # 2ba3ae4 (0.8.0 dev tip): guide before the "report a repeated rerun-once" wording.
+    "e26fdc9121733397832a9520683ee5ebb1c3a2a0e04b31e5ba9776b2a77d0533",
     # 8050e09 (0.7.6-0.7.7): guide before the 0.8.0 `ptest: next:` rewrite.
     "227c921602076a4ba7128069e04c74ee295b89ec5238a84edffcab99776c8e09",
     # 681333f (0.7.4-0.7.5): guide before the 0.7.6 full_triggers and last-full-run rows.
