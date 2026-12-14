@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.0
+
+- Development only: `PTEST_REMOTE=fake ptest --full` plans the full run into
+  tasks, packs the source and runs it against an in-process fake queue, then
+  merges the per-task results. It is a simulation: it ends with exit 79 (never
+  0), never counts as a real green, and the final line is
+  `next: report` with `simulated passed: the code was not tested`.
+  `PTEST_REMOTE_FAKE` picks the scenario (delays, failed, lost, hung or
+  malformed tasks). No real remote service is contacted.
+- No guide or skill change: `ptest rules --apply` is not needed for 0.9.0.
+
 ## 0.8.1
 
 - Fix: after `ptest doctor --fix` declared the paths the last gate refused
