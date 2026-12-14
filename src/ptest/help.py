@@ -38,8 +38,8 @@ Local state:
   PTEST_STATE_DIR=/absolute/path  # config, coordination, history, review cache
   Parent must exist and be owned/non-writable by others; existing state must be 0700.
   Use one value across projects to share limits. Explicit --fixture-domain wins.
-  PTEST_REMOTE=fake ptest --full  # development only: simulated remote full run, exit 79, never a real green
-  PTEST_REMOTE_FAKE=<scenario>    # the scenario that simulated run plays
+  PTEST_REMOTE=fake               # development only: simulated remote ptest --full; exit 79, never a real green
+  PTEST_REMOTE_FAKE=pass          # its scripted outcome: pass, fail:<i>, lost:<i>, hang:<i>, delay:<s>
 
 Machine output:
   --json on init/register/where/status/history/plan/doctor/update; guide is text-only.
