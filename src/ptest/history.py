@@ -459,6 +459,64 @@ def release_full_lease(domain: C.DomainPaths, checkout: C.CheckoutIdentity,
         return
 
 
+_NEXT_OUTCOME_NAME = "next-outcome.json"
+_NEXT_OUTCOME_MAX_BYTES = 256
+
+
+def _outcome_key_ok(key: object) -> bool:
+    return (isinstance(key, str) and len(key) == 64
+            and all(char in "0123456789abcdef" for char in key))
+
+
+def read_next_outcome(domain: C.DomainPaths,
+                      checkout: C.CheckoutIdentity) -> str | None:
+    """The previous retryable outcome key of this checkout, or None.
+
+    The marker holds one sha256 digest (never argv). None covers absent,
+    corrupt, oversized, unreadable and symlinked markers alike: the caller
+    then fails open to ``rerun-once``. Never creates anything, never raises.
+    """
+    try:
+        directory = _history_directory(domain, checkout, create=False)
+        if directory is None:
+            return None
+        raw = read_regular(directory, _NEXT_OUTCOME_NAME,
+                           _NEXT_OUTCOME_MAX_BYTES + 1)
+        if len(raw) > _NEXT_OUTCOME_MAX_BYTES:
+            return None
+        value = json.loads(raw)
+    except Exception:
+        return None
+    if (not isinstance(value, dict) or set(value) != {"version", "key"}
+            or value.get("version") != 1 or not _outcome_key_ok(value["key"])):
+        return None
+    return value["key"]
+
+
+def record_next_outcome(domain: C.DomainPaths, checkout: C.CheckoutIdentity,
+                        key: str | None) -> None:
+    """Publish the marker for ``key``, or drop it when ``key`` is None.
+
+    Dropping touches nothing unless the history directory already exists,
+    so a green run creates no new state. Never raises.
+    """
+    try:
+        if key is None:
+            directory = _history_directory(domain, checkout, create=False)
+            if directory is not None:
+                (directory / _NEXT_OUTCOME_NAME).unlink(missing_ok=True)
+            return
+        if not _outcome_key_ok(key):
+            return
+        directory = _history_directory(domain, checkout, create=True)
+        if directory is None:
+            return
+        publish_atomic(directory, _NEXT_OUTCOME_NAME, _json_bytes(
+            {"key": key, "version": 1}).encode("utf-8"))
+    except Exception:
+        return
+
+
 @contextmanager
 def _writer_lock(domain: C.DomainPaths, checkout: C.CheckoutIdentity):
     """Serialize bounded recovery and capacity-marker changes across publishers.

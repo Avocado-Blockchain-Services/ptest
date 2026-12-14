@@ -31,6 +31,7 @@ from . import (ambient_fingerprint, config as config_api, executability, files,
                scheduler, selection, source, stack_dumps)
 from .adapters import pytest as pytest_adapter
 from .adapters import vitest as vitest_adapter
+from . import next_action
 from . import verified
 from . import vitest_full
 from .runners import adapter_for
@@ -472,6 +473,23 @@ def _emit_last_gate_refusal(domain: C.DomainPaths, checkout: C.CheckoutIdentity,
         return
     if line is not None:
         progress.emit(line, quiet=request.quiet)
+
+
+def _last_gate_refused(domain: C.DomainPaths, checkout: C.CheckoutIdentity,
+                       request: C.RunRequest, config: C.Config) -> bool:
+    """Whether the project's last gate recorded a baseline refusal (D8).
+
+    The fact behind ``_emit_last_gate_refusal``'s line, read without
+    depending on ``-q`` or on anything printed, so the ``next:`` decision
+    and the run document read the same with and without ``-q``. Never raises.
+    """
+    try:
+        if request.setup_only or not _selection_records(config):
+            return False
+        return _selection_engine().gate_refusal_line(
+            domain, checkout.project_id) is not None
+    except Exception:
+        return False
 
 
 def _selection_after_run(domain: C.DomainPaths, config: C.Config,
@@ -1946,10 +1964,77 @@ def _incomplete(result: C.RunResult, reason: C.Reason) -> C.RunResult:
     )
 
 
+@dataclass
+class _NextFacts:
+    """Per-``execute`` facts the ``next:`` decision needs beyond the result.
+
+    ``previous`` is the marker read once before anything is recorded;
+    ``note`` is set by the pre-admission skip/join branches.
+    """
+    domain: C.DomainPaths | None = None
+    config: C.Config | None = None
+    checkout: C.CheckoutIdentity | None = None
+    request: C.RunRequest | None = None
+    scopes: str | None = None
+    previous: str | None = None
+    note: str | None = None
+
+
+_NEXT_FACTS: contextvars.ContextVar[_NextFacts | None] = contextvars.ContextVar(
+    "ptest_next_facts", default=None)
+
+
+def _new_next_facts(domain, config, request) -> _NextFacts:
+    """Facts for one ``execute`` call; never raises (A4)."""
+    facts = _NextFacts(domain=domain, config=config, request=request)
+    try:
+        facts.checkout = _checkout(config)
+        facts.scopes = next_action.scopes_digest(request.argv)
+        if not request.setup_only:
+            facts.previous = history.read_next_outcome(domain, facts.checkout)
+    except Exception:
+        pass
+    return facts
+
+
+def _next_input(result: C.RunResult, facts: _NextFacts) -> next_action.NextInput:
+    request = facts.request
+    key = (next_action.outcome_key(result, scopes=facts.scopes)
+           if facts.scopes is not None else None)
+    refusal = None
+    if result.status is C.Status.PASSED and result.exit_code == 0:
+        if _gate_refusal(result.plan, result.status, result.input_before,
+                         result.input_after) is not None:
+            refusal = next_action.BASELINE_REFUSED
+        elif _last_gate_refused(facts.domain, facts.checkout, request,
+                                facts.config):
+            refusal = next_action.LAST_GATE_REFUSED
+    return next_action.input_from_result(
+        result, repeated=key is not None and key == facts.previous,
+        coverage_owed=_coverage_owed(request, result, facts.config),
+        baseline_refusal=refusal,
+        config_uncommitted=request.config_uncommitted, note=facts.note)
+
+
+def _next_for(result: C.RunResult) -> C.NextAction:
+    """The decision for ``result`` under the current run's facts (A4)."""
+    facts = _NEXT_FACTS.get()
+    if facts is None or facts.request is None:
+        return next_action.from_result(result)
+    return next_action.decide_safely(lambda: _next_input(result, facts))
+
+
+def _set_next_note(note: str) -> None:
+    facts = _NEXT_FACTS.get()
+    if facts is not None:
+        facts.note = note
+
+
 def _export(domain: C.DomainPaths, checkout: C.CheckoutIdentity,
             request: C.RunRequest, result: C.RunResult,
             finalize: Callable[[C.RunResult], None] | None = None) -> C.RunResult:
     finalizing = False
+    result = replace(result, next_action=_next_for(result))
 
     def finish() -> None:
         nonlocal finalizing
@@ -1965,6 +2050,7 @@ def _export(domain: C.DomainPaths, checkout: C.CheckoutIdentity,
                     domain=None if domain.domain_id is None else {
                         "id": domain.domain_id, "fixture": domain.fixture},
                     data=C.serialize_run_result(result), error=None,
+                    next_action=result.next_action,
                 )), private=False, after_write=finish if finalize is not None else None,
             )
         elif finalize is not None:
@@ -1982,6 +2068,7 @@ def _export(domain: C.DomainPaths, checkout: C.CheckoutIdentity,
                 finalize(result)
             except (C.Problem, OSError):
                 result = _incomplete(result, _reason("ownership-uncertain", "lease finalization could not be confirmed"))
+        result = replace(result, next_action=_next_for(result))
     return result
 
 
@@ -2835,6 +2922,34 @@ def _end_note(selection: C.SelectionReport | None) -> str | None:
     return progress.format_deferred(selection)
 
 
+def _coverage_gate_owed(declared: bool, request: C.RunRequest,
+                        status: C.Status, selection) -> bool:
+    """A plain green `ptest --full` on a project that measures coverage at
+    the gate: the coverage gate is still owed (spec C11, R29). A forced full
+    suite (R8a) carries a changed_note and never owes it; a gate next-step
+    hint takes the place of the coverage hint."""
+    next_hint = (progress.next_step(status, selection)
+                 if request.next_hint else None)
+    return (next_hint is None and declared and not request.coverage
+            and request.mode is C.Mode.FULL and status is C.Status.PASSED
+            and request.changed_note is None)
+
+
+def _result_status(result: C.RunResult) -> C.Status:
+    """A Ctrl-C run reads as cancelled whatever the guard recorded."""
+    return (C.Status.CANCELLED
+            if getattr(result, "signal", None) == signal.SIGINT
+            else result.status)
+
+
+def _coverage_owed(request: C.RunRequest, result: C.RunResult,
+                   config: C.Config) -> bool:
+    """The condition `_emit_end` prints the coverage-owed hint under."""
+    return _coverage_gate_owed(
+        bool(config.runner.coverage_args), request, _result_status(result),
+        getattr(result, "selection", None))
+
+
 def _emit_end(request: C.RunRequest, result: C.RunResult,
               run_mono: float, *, baseline_note: str | None = None,
               coverage_declared: bool = False,
@@ -2852,18 +2967,12 @@ def _emit_end(request: C.RunRequest, result: C.RunResult,
         return
     # A Ctrl-C run reads as cancelled whatever the guard recorded: the
     # user stopped it, so the verdict, hint, and exit line match.
-    status = (C.Status.CANCELLED
-              if getattr(result, "signal", None) == signal.SIGINT
-              else result.status)
+    status = _result_status(result)
     selection = getattr(result, "selection", None)
     next_hint = (progress.next_step(status, selection)
                  if request.next_hint else None)
-    if (next_hint is None and coverage_declared and not request.coverage
-            and request.mode is C.Mode.FULL and status is C.Status.PASSED
-            and request.changed_note is None):
-        # A plain green `ptest --full` on a project that measures coverage
-        # at the gate: the coverage gate is still owed (spec C11, R29). A
-        # forced full suite (R8a) carries a changed_note and never prints it.
+    if next_hint is None and _coverage_gate_owed(
+            coverage_declared, request, status, selection):
         next_hint = progress.COVERAGE_OWED
     if (reuse_config is not None and status is C.Status.INCOMPLETE
             and any(reason.message.startswith(_BRIDGE_REFUSED)
@@ -3428,7 +3537,39 @@ def execute(domain: C.DomainPaths, config: C.Config,
 
     ``_defer_failure_end`` (pre-setup only) leaves a non-passing run's end
     line to the caller, which builds its own result and prints it last.
+
+    Every returned result carries ``next_action`` (the decision behind the
+    ``next:`` line and the run document); a failure while deciding or
+    recording the repeat marker never changes the outcome (A4).
     """
+    facts = _new_next_facts(domain, config, request)
+    token = _NEXT_FACTS.set(facts)
+    try:
+        result = _execute(domain, config, request, _setup_recheck=_setup_recheck,
+                          _defer_failure_end=_defer_failure_end)
+        result = replace(result, next_action=_next_for(result))
+    finally:
+        _NEXT_FACTS.reset(token)
+    _record_repeat(facts, result)
+    return result
+
+
+def _record_repeat(facts: _NextFacts, result: C.RunResult) -> None:
+    """Remember a retryable outcome (or forget it): the repeat marker (D9)."""
+    if facts.request is None or facts.request.setup_only or facts.checkout is None:
+        return
+    try:
+        key = (next_action.outcome_key(result, scopes=facts.scopes)
+               if facts.scopes is not None else None)
+        history.record_next_outcome(facts.domain, facts.checkout, key)
+    except Exception:
+        pass
+
+
+def _execute(domain: C.DomainPaths, config: C.Config,
+             request: C.RunRequest, *,
+             _setup_recheck: Callable[[], bool] | None = None,
+             _defer_failure_end: bool = False) -> C.RunResult:
     if not isinstance(domain, C.DomainPaths) or not isinstance(config, C.Config):
         raise TypeError("execute requires DomainPaths and Config")
     if not isinstance(request, C.RunRequest):
@@ -3726,8 +3867,10 @@ def execute(domain: C.DomainPaths, config: C.Config,
             except Exception:
                 action, gated, full_lease_claimed = ("run", None, False)
             if action == "skip":
+                _set_next_note("already verified")
                 return _export(domain, checkout, request, gated)
             if action == "join":
+                _set_next_note("joined the running full run")
                 return _finish(_export(domain, checkout, request, gated))
         if presetup_pending:
             setup_result = run_setup_only(
