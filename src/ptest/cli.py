@@ -3647,8 +3647,26 @@ def _end(ledger: _Ledger, code: int) -> None:
     try:
         sys.stderr.write(line + "\n")
         sys.stderr.flush()
-    except (OSError, AttributeError, ValueError):
-        pass  # best effort: a broken stderr never changes the exit code
+    except OSError:
+        # Best effort (N6). The unwritten line stays in stderr's buffer, and
+        # the interpreter's shutdown flush would fail again and exit 120:
+        # point the descriptor at devnull so that flush succeeds.
+        _silence_stderr()
+    except (AttributeError, ValueError):
+        pass  # stderr is None or closed: nothing is buffered to flush
+
+
+def _silence_stderr() -> None:
+    """Redirect stderr's descriptor to devnull; never raises."""
+    try:
+        target = sys.stderr.fileno()
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, target)
+        finally:
+            os.close(devnull)
+    except Exception:
+        pass
 
 
 def _emit_reasons(result) -> None:

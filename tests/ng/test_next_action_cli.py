@@ -9,8 +9,10 @@ exit codes unchanged; N7 -q silences every other ptest line; S4/S5 no
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -358,14 +360,116 @@ def test_monorepo_skipped_children_end_continue(case, monkeypatch, capsys):
     assert PREFIX not in rest
 
 
-def test_monorepo_bare_run_with_no_changes_per_child_ends_continue(
+_RUN_WIDE = re.compile(r"^ptest: no changes(?: vs .+| since last green run)? "
+                       r"— nothing to test(?: · (.+))?$")
+
+
+def test_monorepo_bare_run_with_nothing_changed_anywhere_ends_continue(
         case, monkeypatch, capsys):
+    """An unchanged monorepo takes the run-wide no-run branch: one
+    ``ptest: no changes …`` line (no per-child line), then a continue line
+    whose reason is that line's hint, else ``nothing to test`` (spec row 11,
+    design 2.6 no-run outcomes)."""
     domain = case.domain()
     root = _mono(case, domain, {"api": ("literal",), "web": ("literal",)})
     code, rest, line = _main(monkeypatch, capsys, root, domain)
     assert code == 0, rest
-    assert "no changes" in rest, rest
-    assert _plain(line).startswith("continue")
+    assert "ptest: api · no changes" not in rest, rest
+    assert "ptest: web · no changes" not in rest, rest
+    wide = [found for found in map(_RUN_WIDE.match, rest.splitlines())
+            if found]
+    assert len(wide) == 1, rest
+    assert line == PREFIX + "continue · " + (wide[0].group(1)
+                                             or "nothing to test"), rest
+    assert PREFIX not in rest
+
+
+# ---- no-run outcomes end to end (N2) through cli.main ----------------------
+# The planner is stubbed with the helpers of test_changed_default (they pin
+# the start lines); these pin the decided final line of each no-run outcome.
+
+def _bare(capsys):
+    code = cli.main(())
+    rest, line = support.split_next(capsys.readouterr().err)
+    return code, rest, line
+
+
+def test_no_tests_affected_ends_continue_no_tests_affected(
+        tmp_path, monkeypatch, capsys):
+    from test_changed_default import (
+        _capture, _pytest_project, _route_tiered, _tier_report, _tiered)
+
+    _pytest_project(tmp_path, monkeypatch)
+    _route_tiered(monkeypatch, tmp_path.name, _tiered(
+        selection=_tier_report(deferred=0, gate_recorded=True), reached=0))
+    calls = _capture(monkeypatch)
+    code, rest, line = _bare(capsys)
+    assert (code, calls) == (0, [])
+    assert "pkg/core.py → no tests affected\n" in rest, rest
+    assert line == "ptest: next: continue · no tests affected"
+    assert PREFIX not in rest
+
+
+def test_nothing_to_run_now_ends_continue_with_the_deferred_gate(
+        tmp_path, monkeypatch, capsys):
+    from test_changed_default import (
+        _capture, _pytest_project, _route_tiered, _tier_report, _tiered)
+
+    _pytest_project(tmp_path, monkeypatch)
+    _route_tiered(monkeypatch, tmp_path.name, _tiered(
+        selection=_tier_report(deferred=14300, code="g-shared",
+                               path="api/models.py"), reached=5))
+    calls = _capture(monkeypatch)
+    code, rest, line = _bare(capsys)
+    assert (code, calls) == (0, [])
+    deferred = ("deferred 14300 (shared import-time state via api/models.py)"
+                " · gate at spec end")
+    assert f"pkg/core.py → nothing to run now · {deferred}\n" in rest, rest
+    assert line == f"ptest: next: continue · {deferred}"
+    assert PREFIX not in rest
+
+
+def test_monorepo_child_no_tests_affected_decides_the_line(
+        tmp_path, monkeypatch, capsys, monorepo):
+    """A child whose change reaches no tests records ``no tests affected``;
+    it is not a bare verdict, so it decides ahead of the deferring child."""
+    from test_changed_default import (
+        _capture, _tier_report, _tiered, _tiered_monorepo)
+
+    _tiered_monorepo(tmp_path, monkeypatch, monorepo, {
+        "api": _tiered(changed=("api/x.py",),
+                       selection=_tier_report(deferred=0)),
+        "web": _tiered(changed=("web/x.py",),
+                       selection=_tier_report(deferred=5, path="web/m.py"))})
+    calls = _capture(monkeypatch)
+    code, rest, line = _bare(capsys)
+    assert (code, calls) == (0, [])
+    assert re.search(r"^ptest: api · .*no tests affected$", rest, re.M), rest
+    assert re.search(r"^ptest: web · .*nothing to run now · deferred 5 ",
+                     rest, re.M), rest
+    assert line == "ptest: next: continue · api: no tests affected +1 more"
+    assert PREFIX not in rest
+
+
+def test_monorepo_child_with_no_changes_prints_its_line_and_ends_continue(
+        tmp_path, monkeypatch, capsys, monorepo):
+    """``<child> · no changes`` (per child): a child with an empty changed
+    set records the bare ``nothing to test``, so the deferring child
+    decides."""
+    from test_changed_default import (
+        _capture, _tier_report, _tiered, _tiered_monorepo)
+
+    _tiered_monorepo(tmp_path, monkeypatch, monorepo, {
+        "api": _tiered(changed=(), selection=_tier_report(deferred=0)),
+        "web": _tiered(changed=("web/x.py",),
+                       selection=_tier_report(deferred=5, path="web/m.py"))})
+    calls = _capture(monkeypatch)
+    code, rest, line = _bare(capsys)
+    assert (code, calls) == (0, [])
+    assert "ptest: api · no changes" in rest.splitlines(), rest
+    assert "no changes vs" not in rest, rest
+    assert line == ("ptest: next: continue · web: deferred 5 (static reach "
+                    "via web/m.py) · gate at spec end +1 more")
     assert PREFIX not in rest
 
 
@@ -661,3 +765,48 @@ def test_a_broken_stderr_never_changes_the_exit_code(
     monkeypatch.setattr(sys, "stderr", {
         "raises": Raises(), "none": None, "closed": Closed()}[broken])
     cli._end(cli._Ledger(), 0)  # must not raise
+
+
+def _exit_with_closed_stderr_pipe(cmd, cwd) -> int:
+    """Run ``cmd`` with stderr on a pipe whose read end is already closed.
+
+    Every stderr write of the child then fails with EPIPE (Python ignores
+    SIGPIPE), deterministically and without a race against a reader.
+    """
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    env = {key: value for key, value in os.environ.items()
+           if key not in support.CONTROL_VARS}
+    try:
+        done = subprocess.run(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=write_end,
+                              timeout=60, start_new_session=True)
+    finally:
+        os.close(write_end)
+    return done.returncode
+
+
+def test_end_with_a_closed_stderr_pipe_exits_with_the_returned_code(tmp_path):
+    """N6: the final line must not leave a failing flush for interpreter
+    shutdown: CPython turns a failed shutdown flush into exit 120."""
+    code = _exit_with_closed_stderr_pipe(
+        [sys.executable, "-c",
+         "import sys\nfrom ptest import cli\n"
+         "cli._end(cli._Ledger(), 0)\nsys.exit(0)"], tmp_path)
+    assert code == 0
+
+
+def test_quiet_pass_with_a_closed_stderr_pipe_exits_0(case):
+    """N6 end to end: a green ``ptest -q`` whose stderr reader is gone exits
+    0, as it did before the ``next:`` line existed."""
+    domain = case.domain()
+    root = _project(case, domain)
+    cmd = [sys.executable, "-m", "ptest", "--fixture-domain", str(domain.root)]
+    args = ("-q", "--", "literal", "x")
+    done = case.invoke(domain, root, *args, timeout=60)
+    # Control: with an open stderr the same run passes and -q prints only
+    # the final line.
+    assert done.code == 0, done.stderr
+    assert done.stderr == b"", done.stderr
+    assert done.next_line == "ptest: next: continue · passed"
+    assert _exit_with_closed_stderr_pipe([*cmd, *args], root) == 0
