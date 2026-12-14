@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from dataclasses import replace
@@ -67,6 +68,15 @@ def _run(root, domain, *, mode=C.Mode.SCOPED, name="out.json", **options):
 
 def _doc(document):
     return document["next_action"]
+
+
+def _stable(text):
+    """Stderr with per-run volatile fields (durations, run ids, paths)
+    masked, one entry per line so an extra or missing line is visible."""
+    text = re.sub(r"\b[0-9a-f]{12,64}\b", "<id>", text)
+    text = re.sub(r"\d+(\.\d+)?\s?(ms|s|m)\b", "<dur>", text)
+    text = re.sub(r"/\S+", "<path>", text)
+    return [line for line in text.splitlines() if line.strip()]
 
 
 def _markers(domain):
@@ -367,7 +377,7 @@ def test_a_crashing_decision_changes_neither_result_nor_output(
     domain = case.domain()
     root = _project(case, domain, args=("exit", "1"))
     plain, _ = _run(root, domain)
-    capsys.readouterr()
+    plain_err = _stable(capsys.readouterr().err)
 
     def boom(*a, **k):
         raise RuntimeError("boom")
@@ -376,7 +386,10 @@ def test_a_crashing_decision_changes_neither_result_nor_output(
     monkeypatch.setattr(history, "record_next_outcome", boom)
     monkeypatch.setattr(history, "read_next_outcome", boom)
     result, document = _run(root, domain)
+    crashed_err = _stable(capsys.readouterr().err)
     assert (result.status, result.exit_code) == (plain.status, plain.exit_code)
+    assert plain_err, "the plain run must print its end line"
+    assert crashed_err == plain_err
     assert result.next_action == next_action.UNAVAILABLE
     assert _doc(document) == C.next_action_dict(next_action.UNAVAILABLE)
 
