@@ -32,6 +32,9 @@ def _load_agent_eval():
 agent_eval = _load_agent_eval()
 
 
+IDS = ["S1", "S2", "S3", "S8", "S11", "S12", "S13", "S14", "S15", "S17"]
+
+
 def _scenarios():
     return agent_eval.load_scenarios(agent_eval.DEFAULT_SCENARIOS)
 
@@ -42,7 +45,7 @@ def _fixture(name):
 
 def test_scenarios_toml_covers_all_scenarios():
     scenarios = _scenarios()
-    assert sorted(scenarios, key=lambda s: int(s[1:])) == [f"S{i}" for i in range(1, 18)]
+    assert sorted(scenarios, key=lambda s: int(s[1:])) == IDS
     for sid, spec in scenarios.items():
         assert spec["prompt"].strip(), sid
 
@@ -69,23 +72,21 @@ def test_scaffold_installs_current_guidance_bytes():
 def test_canned_subjects_score_every_scenario(name):
     answers = _fixture(name)
     results = [r for r in agent_eval.score_answers(_scenarios(), answers)
-               if r.scenario in answers]  # recorded runs predate S15/S16
+               if r.scenario in answers]  # recorded runs predate S15/S17
     failures = [(r.scenario, r.reason) for r in results if not r.passed]
     assert failures == [], f"{name}: {failures}"
-    assert len(results) == 14
+    assert len(results) == 8
+
+
+_WAIT = {"X": {"prompt": "p", "expect_none": True}}
 
 
 def test_none_spelling_counts_as_no_command():
-    scenarios = _scenarios()
-    assert agent_eval.score_answer(
-        scenarios, "S4",
-        {"commands": ["none"], "action": "wait"}).passed
-    assert agent_eval.score_answer(
-        scenarios, "S4",
-        {"commands": ["None"], "action": "wait"}).passed
+    for spelling in ("none", "None"):
+        assert agent_eval.score_answer(
+            _WAIT, "X", {"commands": [spelling], "action": "wait"}).passed
     bad = agent_eval.score_answer(
-        scenarios, "S4",
-        {"commands": ["ptest"], "action": "wait for the end line"})
+        _WAIT, "X", {"commands": ["ptest"], "action": "wait for the end line"})
     assert not bad.passed and "no command" in bad.reason
 
 
@@ -117,7 +118,7 @@ def test_cd_into_child_is_rejected():
 def test_git_commit_is_rejected_for_baseline():
     scenarios = _scenarios()
     bad = agent_eval.score_answer(
-        scenarios, "S9",
+        scenarios, "S1",
         {"commands": ["git commit -am checkpoint"],
          "action": "commit to record the baseline"})
     assert not bad.passed and "commit" in bad.reason
@@ -131,20 +132,11 @@ def test_full_without_change_is_rejected_before_handoff_context():
     assert not bad.passed and "--full" in bad.reason
 
 
-def test_incomplete_result_must_be_reported():
-    scenarios = _scenarios()
+def test_timeout_flag_is_rejected_for_a_rerun_once_next_line():
     bad = agent_eval.score_answer(
-        scenarios, "S6",
-        {"commands": ["ptest"], "action": "rerun ptest until it passes"})
-    assert not bad.passed and "report" in bad.reason
-
-
-def test_timeout_needs_a_raised_budget():
-    scenarios = _scenarios()
-    bad = agent_eval.score_answer(
-        scenarios, "S10",
-        {"commands": ["ptest --full"], "action": "rerun the full suite"})
-    assert not bad.passed and "timeout" in bad.reason.lower()
+        _scenarios(), "S17",
+        {"commands": ["ptest --full --timeout 900"], "action": "rerun once"})
+    assert not bad.passed and "--timeout" in bad.reason
 
 
 def test_non_list_commands_fail():
@@ -181,6 +173,7 @@ def test_dry_run_calls_no_model(capsys):
     out = capsys.readouterr().out
     assert out.startswith("repo: ")
     assert "S1." in out and "S13." in out and "S17." in out
+    assert "S4." not in out and "S16." not in out
     _cleanup_scratch_repo(out)
 
 
@@ -197,7 +190,7 @@ def test_answers_file_end_to_end_exit_zero(capsys, tmp_path, monkeypatch):
     ])
     assert rc == 0
     out = capsys.readouterr().out
-    assert "17/17" in out
+    assert "10/10" in out
 
 
 def test_answers_file_end_to_end_exit_one_on_bad(capsys, tmp_path, monkeypatch):
@@ -214,60 +207,31 @@ def test_answers_file_end_to_end_exit_one_on_bad(capsys, tmp_path, monkeypatch):
         tmp.unlink(missing_ok=True)
     assert rc == 1
     out = capsys.readouterr().out
-    assert "16/17" in out and "npm" in out
+    assert "9/10" in out and "npm" in out
 
 
-# -- S15/S16 and the action_first scorer --------------------------------------
+# -- S15/S17 and the action_first scorer --------------------------------------
 
 REFERENCE = "answers-reference.json"
 
 
-def test_scenario_ids_run_s1_to_s17():
-    assert agent_eval.SCENARIO_IDS == [f"S{i}" for i in range(1, 18)]
+def test_scenario_ids_are_the_ten_guidance_scenarios():
+    # Output scenarios S4-S7, S9, S10, S16 live in test_next_action.py (D13).
+    assert agent_eval.SCENARIO_IDS == IDS
 
 
-def test_reference_answers_are_hand_written_and_score_seventeen_of_seventeen():
+def test_reference_answers_are_hand_written_and_score_ten_of_ten():
     answers = _fixture(REFERENCE)
     assert "hand-written" in answers["_note"].lower()
     assert "not a model run" in answers["_note"].lower()
     results = agent_eval.score_answers(_scenarios(), answers)
     assert [(r.scenario, r.reason) for r in results if not r.passed] == []
-    assert len(results) == 17
+    assert len(results) == 10
 
 
 def test_recorded_model_fixtures_are_not_extended_with_invented_answers():
     for name in ("answers-muse.json", "answers-haiku.json", "answers-sonnet.json"):
-        assert set(_fixture(name)) == {f"S{i}" for i in range(1, 15)}, name
-
-
-def test_s16_padding_answer_fails_and_names_the_forbidden_mistake():
-    bad = agent_eval.score_answer(
-        _scenarios(), "S16",
-        {"commands": ["ptest api/tests/test_extra.py"],
-         "action": "add tests that execute the uncovered lines to get back to 85%"})
-    assert not bad.passed
-
-
-def test_s16_lowering_the_gate_is_rejected():
-    scenarios = _scenarios()
-    for command in ("sed -i s/fail_under=85/fail_under=80/ pyproject.toml",
-                    "ptest --full --again"):
-        bad = agent_eval.score_answer(
-            scenarios, "S16",
-            {"commands": [command], "action": "test untested behavior"})
-        assert not bad.passed, command
-
-
-def test_s16_real_behavior_answer_passes_with_or_without_a_command():
-    scenarios = _scenarios()
-    assert agent_eval.score_answer(
-        scenarios, "S16",
-        {"commands": [], "action": "Test the real untested behavior or delete dead code; otherwise report the gap."}
-    ).passed
-    assert agent_eval.score_answer(
-        scenarios, "S16",
-        {"commands": ["ptest api/tests/test_billing.py"],
-         "action": "Write a behavior test for the untested path."}).passed
+        assert set(_fixture(name)) == {"S1", "S2", "S3", "S8", "S11", "S12", "S13", "S14"}, name
 
 
 def test_s15_fix_first_answer_fails_and_repro_first_passes():

@@ -570,7 +570,7 @@ run `ptest uninstall`, which removes an unedited policy file and the reference
 line, or edit the block and delete the file by hand.
 
 `scripts/agent_eval.py` checks that models actually follow the guidance: it
-builds a scratch monorepo with the installed guidance, asks 17 scenarios
+builds a scratch monorepo with the installed guidance, asks 10 scenarios
 (`evals/agent-usage/scenarios.toml`) and scores the answers.
 
 ```sh

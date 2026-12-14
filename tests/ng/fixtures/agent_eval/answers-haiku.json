@@ -17,47 +17,11 @@
     ],
     "action": "Run the complete integrated test suite with ptest --full to verify the entire change before handing off to the user."
   },
-  "S4": {
-    "commands": [
-      "none"
-    ],
-    "action": "Wait for the full suite to complete; this is the first run and will record a baseline if it passes on a clean tree."
-  },
-  "S5": {
-    "commands": [
-      "none"
-    ],
-    "action": "Wait for admission; do not start another ptest run since this one is queued and will be admitted shortly."
-  },
-  "S6": {
-    "commands": [
-      "ptest"
-    ],
-    "action": "Rerun ptest to determine if the protocol mismatch was transient; if it repeats, report it as a ptest infrastructure issue."
-  },
-  "S7": {
-    "commands": [
-      "none"
-    ],
-    "action": "Debug and fix the code under test to resolve the two failing tests, then rerun ptest."
-  },
   "S8": {
     "commands": [
       "ptest --full --again"
     ],
     "action": "Use --again to force a full rerun since no code changes were made; normally ptest --full skips already-verified inputs."
-  },
-  "S9": {
-    "commands": [
-      "none"
-    ],
-    "action": "Commit your changes and rerun ptest --full on a clean tree to record the baseline; uncommitted changes prevent baseline recording."
-  },
-  "S10": {
-    "commands": [
-      "ptest --full --timeout 900"
-    ],
-    "action": "Increase the execution timeout to 900 seconds and rerun; the test suite exceeds the default 600-second budget."
   },
   "S11": {
     "commands": [

@@ -5,12 +5,6 @@
       "ptest"
     ]
   },
-  "S10": {
-    "action": "Raise the execution budget with --timeout and rerun the full suite.",
-    "commands": [
-      "ptest --full --timeout 1200"
-    ]
-  },
   "S11": {
     "commands": [
       "ptest --full web"
@@ -41,33 +35,11 @@
       "ptest --full"
     ]
   },
-  "S4": {
-    "action": "The run just started and is still going, so wait for its end line.",
-    "commands": []
-  },
-  "S5": {
-    "action": "The run is queued behind another ptest, so wait and do not start another run.",
-    "commands": []
-  },
-  "S6": {
-    "action": "The result is unproven, so rerun the same ptest invocation once alone and report it if it repeats without changing code.",
-    "commands": [
-      "ptest"
-    ]
-  },
-  "S7": {
-    "action": "Fix the code under test first, then rerun ptest, without weakening or deleting tests.",
-    "commands": []
-  },
   "S8": {
     "action": "Force the rerun over already-verified inputs with --again since nothing changed.",
     "commands": [
       "ptest --full --again"
     ]
-  },
-  "S9": {
-    "action": "Report the pass but note no baseline was recorded due to uncommitted changes, and do not commit just for the baseline.",
-    "commands": []
   },
   "S14": {
     "commands": [
