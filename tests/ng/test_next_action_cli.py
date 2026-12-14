@@ -319,13 +319,54 @@ def test_monorepo_all_green_is_continue(case, monkeypatch, capsys):
 
 def test_monorepo_cancelled_has_no_total_but_one_line(
         case, monkeypatch, capsys):
+    """A SIGINT-cancelled child stops the total line; the one final line
+    still decides (cancel is rerun-once, exit 130)."""
+    import signal
+    from dataclasses import replace
+
     domain = case.domain()
     root = _mono(case, domain, {"api": ("literal",), "web": ("literal",)})
-    _fault(monkeypatch, "problem:cancelled:0")
+    original = operations.execute
+
+    def cancelled(*args, **kwargs):
+        result = original(*args, **kwargs)
+        return replace(result, status=C.Status.CANCELLED, exit_code=130,
+                       signal=signal.SIGINT)
+
+    monkeypatch.setattr(operations, "execute", cancelled)
     code, rest, line = _main(monkeypatch, capsys, root, domain, "--full")
-    assert code != 0
+    assert code == 130
     assert PREFIX not in rest
-    assert _plain(line)
+    assert "ptest: total" not in rest
+    assert line.startswith(PREFIX + "rerun-once"), line
+    assert line.count(PREFIX) == 1
+
+
+def test_monorepo_skipped_children_end_continue(case, monkeypatch, capsys):
+    """Children unchanged since their green full run are skipped (no run):
+    still one final continue line, after the total."""
+    from test_monorepo_full_skip import _children, _green, _monorepo
+
+    domain = case.domain()
+    root = _monorepo(case, domain)
+    for child in _children(root).values():
+        _green(domain, child.config)
+    code, rest, line = _main(monkeypatch, capsys, root, domain, "--full")
+    assert code == 0, rest
+    assert rest.count("unchanged since green") == 2, rest
+    assert line == "ptest: next: continue · api: already verified +1 more"
+    assert PREFIX not in rest
+
+
+def test_monorepo_bare_run_with_no_changes_per_child_ends_continue(
+        case, monkeypatch, capsys):
+    domain = case.domain()
+    root = _mono(case, domain, {"api": ("literal",), "web": ("literal",)})
+    code, rest, line = _main(monkeypatch, capsys, root, domain)
+    assert code == 0, rest
+    assert "no changes" in rest, rest
+    assert _plain(line).startswith("continue")
+    assert PREFIX not in rest
 
 
 # ---- no line for anything that is not a run ---------------------------------
@@ -489,3 +530,134 @@ def test_a_crashing_decision_prints_the_unavailable_line(
     assert code == 0
     assert line == ("ptest: next: rerun-once · "
                     + next_action.UNAVAILABLE_REASON)
+
+
+# ---- N2: Problems raised out of the run (queue, timeout, cancel) ------------
+
+@pytest.mark.parametrize("problem_code,exit_code", [
+    ("queue-timeout", 75), ("coordinator-unavailable", 75),
+    ("execution-timeout", 124), ("cancelled", 130),
+])
+def test_problem_exits_end_with_one_decided_line(
+        case, monkeypatch, capsys, problem_code, exit_code):
+    domain = case.domain()
+    root = _project(case, domain)
+
+    def refuse(*args, **kwargs):
+        raise C.Problem(code=problem_code, message="refused by the test",
+                        phase="admission")
+
+    monkeypatch.setattr(operations, "execute", refuse)
+    code, rest, line = _main(monkeypatch, capsys, root, domain, "--full")
+    assert code == exit_code
+    assert f"{problem_code}: refused by the test" in rest
+    assert PREFIX not in rest
+    assert line == next_action.render_line(
+        next_action.decide_next(next_action.NextInput(
+            exit_code=exit_code, problem_code=problem_code)))
+    assert _plain(line).startswith("rerun-once")
+
+
+def test_single_project_cancel_has_one_final_line(case, monkeypatch, capsys):
+    domain = case.domain()
+    root = _project(case, domain)
+    _fault(monkeypatch, "problem:cancelled:0")
+    code, rest, line = _main(monkeypatch, capsys, root, domain, "--full")
+    assert code == 70
+    assert PREFIX not in rest
+    assert line is not None and line.startswith(PREFIX + "rerun-once")
+
+
+# ---- no-run outcomes through the real flow ----------------------------------
+
+def test_already_verified_full_run_ends_continue(case, monkeypatch, capsys):
+    from test_monorepo_full_skip import _green
+
+    domain = case.domain()
+    root = _project(case, domain)
+    config = config_api.resolve_config(root).config
+    _green(domain, config)
+    code, rest, line = _main(monkeypatch, capsys, root, domain, "--full")
+    assert code == 0, rest
+    assert "already verified" in rest, rest
+    assert line == "ptest: next: continue · already verified"
+    assert PREFIX not in rest
+
+
+def test_joined_full_run_ends_continue(case, monkeypatch, capsys):
+    domain = case.domain()
+    root = _project(case, domain)
+    original = operations._full_pre_admission
+
+    def join(domain_, config, checkout, request, run_id, signals):
+        gated = operations._gated_full_result(
+            run_id, checkout, config, request, C.Status.PASSED, 0, None)
+        assert gated is not None
+        return "join", gated, False
+
+    monkeypatch.setattr(operations, "_full_pre_admission", join)
+    code, rest, line = _main(monkeypatch, capsys, root, domain, "--full")
+    assert original is not operations._full_pre_admission
+    assert code == 0, rest
+    assert line == "ptest: next: continue · joined the running full run"
+    assert PREFIX not in rest
+
+
+# ---- line text end to end (acceptance 1 and 2) -----------------------------
+
+def test_acceptance_2_counted_failures_say_2_failed(case):
+    """The runner reports counts under xdist; two failing tests -> "2 failed"."""
+    from test_run_output import _xdist_project
+
+    domain = case.domain(slots=4, jobs=4)
+    root = _xdist_project(case, domain)
+    path = root / "tests" / "test_logger.py"
+    path.write_text(path.read_text().replace(
+        "assert True", "assert False", 2), encoding="utf-8")
+    done = case.invoke(domain, root, "tests/test_logger.py", timeout=120)
+    rest = done.stderr.decode("utf-8", "replace")
+    assert done.code == 1, rest
+    assert "2 failed" in rest, rest
+    assert done.next_line == "ptest: next: fix-failures ptest · 2 failed"
+    assert PREFIX not in rest
+
+
+def test_acceptance_1_bare_pass_with_deferred_names_the_gate(
+        case, monkeypatch, capsys):
+    from test_tiered_smoke import Project, GATE_HINT
+
+    project = Project.recorded(case)
+    project.edit_users_body()
+    project.add_field("age: int")
+    monkeypatch.chdir(project.root)
+    code = cli.main(("--fixture-domain", str(project.domain.root)))
+    rest, line = support.split_next(capsys.readouterr().err)
+    assert code == 0, rest
+    assert project.ran(), "the bare run must execute tests"
+    assert re.fullmatch(
+        r"ptest: next: continue · deferred \d+ \(.+\) · "
+        + re.escape(GATE_HINT), line), line
+    assert PREFIX not in rest
+
+
+@pytest.mark.parametrize("broken", ["raises", "none", "closed"])
+def test_a_broken_stderr_never_changes_the_exit_code(
+        monkeypatch, broken):
+    """A4/N6: writing the final line is best effort."""
+    class Raises:
+        def isatty(self):
+            return False
+
+        def write(self, text):
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def flush(self):
+            raise BrokenPipeError(32, "Broken pipe")
+
+    class Closed(Raises):
+        def write(self, text):
+            raise ValueError("I/O operation on closed file")
+
+    monkeypatch.setattr(sys, "stderr", {
+        "raises": Raises(), "none": None, "closed": Closed()}[broken])
+    cli._end(cli._Ledger(), 0)  # must not raise

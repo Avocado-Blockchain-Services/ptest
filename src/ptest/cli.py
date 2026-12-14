@@ -3644,8 +3644,11 @@ def _end(ledger: _Ledger, code: int) -> None:
         line = next_action.render_line(decision, color=sys.stderr.isatty())
     except Exception:
         line = next_action.render_line(next_action.UNAVAILABLE)
-    sys.stderr.write(line + "\n")
-    sys.stderr.flush()
+    try:
+        sys.stderr.write(line + "\n")
+        sys.stderr.flush()
+    except (OSError, AttributeError, ValueError):
+        pass  # best effort: a broken stderr never changes the exit code
 
 
 def _emit_reasons(result) -> None:
