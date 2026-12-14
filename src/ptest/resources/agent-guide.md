@@ -75,3 +75,9 @@ chain owner runs one bare `ptest` at the chain tip; it is an iteration run, neve
 never clears deferred tests. A run that prints a no-run line writes no `--result-json` and leaves
 an existing file at that path untouched. Exit code 0 means done for the task; the spec's one
 `--full` gate completes it (`--full --cov` before a push).
+
+Every run command ends with exactly one final `ptest: next:` line (action, optional
+command, reason), also under `-q`; it is ptest's decision for the agent. The action is one of
+`continue`, `fix-failures`, `fix-setup`, `fix-command`, `rerun-once`, `report`,
+`run` or `tell-user`, and `--result-json` carries the same `next_action`. Until it
+prints, the run is not over: wait. `docs/ptest-agent.md` says what each action means.

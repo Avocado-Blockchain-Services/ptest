@@ -165,7 +165,7 @@ def test_readme_documents_refresh_uninstall_and_doctor_policy_facts():
     assert "Test policy" in flat
     assert "not inspected" in flat
     assert "sends nothing" in flat
-    assert "16 scenarios" in flat
+    assert "17 scenarios" in flat
 
 
 def test_readme_and_changelog_cite_no_external_benchmark():

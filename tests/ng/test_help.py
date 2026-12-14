@@ -565,3 +565,15 @@ def test_init_help_describes_the_test_policy_prompt_accurately(
     assert "a fully interactive run" not in out
     assert "right after the agents question" in out
     assert "already recorded" in out
+
+
+def test_run_help_and_agents_help_describe_the_next_line():
+    """Oracle: spec section 8. help names the final `ptest: next:` line."""
+    from ptest import help as help_api
+
+    run = " ".join(help_api.topic("run").split())
+    assert "final `ptest: next:` line" in run
+    assert "--result-json carries the same next_action" in run
+    agents = " ".join(help_api.topic("agents").split())
+    assert "`ptest: next:` line means" in agents
+    assert "lists every ptest output line" not in agents

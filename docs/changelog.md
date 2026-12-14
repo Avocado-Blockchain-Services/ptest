@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.0
+
+- New: every run command ends with exactly one final line, `ptest: next:
+  <action> [command] · <reason>`, printed to stderr also under `-q`. The
+  action is one of `continue`, `fix-failures`, `fix-setup`, `fix-command`,
+  `rerun-once`, `report`, `run` or `tell-user`, so an agent no longer has to
+  match 25 output shapes and an exit-code table to know what to do next. A
+  repeated outcome on the same tree and command turns `rerun-once` into
+  `report`. Existing status lines keep their exact bytes and exit codes
+  never change; `next:` is only appended. `--result-json` runs carry the same
+  decision as `next_action`; documents of other kinds are unchanged.
+- Changed: the agent guide (`docs/ptest-agent.md`) is rewritten around that
+  line: one 8-row action table replaces the output-line and exit-code
+  tables, and the guide is 60 lines or fewer (was 119). The provider skills
+  point at it. `ptest guide` and the README describe the line.
+- Upgrade: run `ptest rules --apply` in each project. An unedited 0.7.x guide
+  and skill are rewritten in place; an edited copy is left alone and
+  reported.
+
 ## 0.7.7
 
 - Fix: a small change no longer selects a large share of the suite through

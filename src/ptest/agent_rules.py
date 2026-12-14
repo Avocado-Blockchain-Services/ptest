@@ -421,13 +421,11 @@ def _pre_same_gate_provider_text(provider: str) -> bytes:
     ).encode("utf-8")
 
 
-def _provider_text(provider: str) -> bytes:
-    """Current generated skill: front matter plus the five-command table.
+def _pre_next_provider_text(provider: str) -> bytes:
+    """Exact 0.7.x skill bytes (8050e09), before the `ptest: next:` line.
 
-    Shared guidance (output meanings, exit codes, scopes, quality
-    rules) lives only in `docs/ptest-agent.md`; the skill names just
-    the loop and the never-rules so the two can never duplicate or
-    drift. The body stays within fifteen lines.
+    Recognized as previous managed content so ``ptest rules --apply``
+    upgrades an unedited copy in place; an edited copy is left alone (N5).
     """
     description = _PROVIDER_DESCRIPTIONS[provider]
     return (
@@ -450,6 +448,39 @@ def _provider_text(provider: str) -> bytes:
         "Run tests only through `ptest` from the repository root. Never invoke pytest, vitest, or npm test directly. Never cd into a child directory. Never pass `--cov` while iterating. Never rerun the same `ptest --full` without a change. Never run `ptest --full` during a task, not even to clear a `deferred N` count.\n"
         "Read ptest's whole output: never pipe it through grep, tail or head. Never edit, stash, check out or reset files in the checkout while a run is going.\n"
         "Read `docs/ptest-agent.md` (relative to the repository root) for what each ptest output means.\n"
+    ).encode("utf-8")
+
+
+def _provider_text(provider: str) -> bytes:
+    """Current generated skill: front matter plus the five-command table.
+
+    Shared guidance (the `ptest: next:` actions, scopes, quality rules)
+    lives only in `docs/ptest-agent.md`; the skill names just the loop,
+    the never-rules and the wait-for-`next:` rule so the two can never
+    duplicate or drift. The body stays within fifteen lines.
+    """
+    description = _PROVIDER_DESCRIPTIONS[provider]
+    return (
+        "---\n"
+        "name: ptest\n"
+        f"description: {description}\n"
+        "---\n"
+        "\n"
+        "# ptest skill\n"
+        "\n"
+        "After each edit run bare `ptest` (no project name): it runs only the tests your change reaches.\n"
+        "| Command | Runs |\n"
+        "|---|---|\n"
+        "| `ptest` | changed tests, whole repo |\n"
+        "| `ptest <folder>` | changed tests under that folder |\n"
+        "| `ptest <file>` | that file, always |\n"
+        "| `ptest --full <folder>` | all tests under that folder |\n"
+        "| `ptest --full` | integrated gate, once at the end of the spec or chain before a local merge, by the orchestrator |\n"
+        "| `ptest --full --cov` | once more before pushing to origin |\n"
+        "Run tests only through `ptest` from the repository root. Never invoke pytest, vitest, or npm test directly. Never cd into a child directory. Never pass `--cov` while iterating. Never rerun the same `ptest --full` without a change. Never run `ptest --full` during a task, not even to clear a `deferred N` count.\n"
+        "Read ptest's whole output: never pipe it through grep, tail or head. Never edit, stash, check out or reset files in the checkout while a run is going.\n"
+        "Until `ptest: next:` prints, the run is not over: wait, then do what that line says.\n"
+        "Read `docs/ptest-agent.md` (relative to the repository root) for what each `ptest: next:` action means.\n"
     ).encode("utf-8")
 
 
@@ -506,7 +537,8 @@ def _provider_target(root: Path, provider: str) -> tuple[str, Path, bytes | None
                    _pre_one_gate_provider_text(provider),
                    _pre_quiet_tree_provider_text(provider),
                    _pre_push_coverage_provider_text(provider),
-                   _pre_same_gate_provider_text(provider)):
+                   _pre_same_gate_provider_text(provider),
+                   _pre_next_provider_text(provider)):
         return relative, target, current, "previous"
     raise _problem("already-exists", f"agent provider target {relative} already exists")
 
@@ -1077,6 +1109,8 @@ def _replace(root: Path, path: Path, text: str, *, mode: int,
 # hashes to the entry below it. See
 # ``test_every_shipped_guide_version_hashes_into_previous_set``.
 _PREVIOUS_GUIDE_SHA256S = frozenset({
+    # 8050e09 (0.7.6-0.7.7): guide before the 0.8.0 `ptest: next:` rewrite.
+    "227c921602076a4ba7128069e04c74ee295b89ec5238a84edffcab99776c8e09",
     # 681333f (0.7.4-0.7.5): guide before the 0.7.6 full_triggers and last-full-run rows.
     "ca8bc17c3196b5b19eefe0c721d081addf87ba9b1e93d043b9af153e20ee0ec9",
     # 6671632 (0.7.4 dev tip): guide before the "same ptest --full" wording.
@@ -1227,6 +1261,7 @@ def _previous_skill_bytes(provider: str) -> tuple[bytes, ...]:
         _pre_quiet_tree_provider_text(provider),
         _pre_push_coverage_provider_text(provider),
         _pre_same_gate_provider_text(provider),
+        _pre_next_provider_text(provider),
     )
 
 

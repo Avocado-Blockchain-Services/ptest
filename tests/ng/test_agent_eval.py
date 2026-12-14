@@ -42,7 +42,7 @@ def _fixture(name):
 
 def test_scenarios_toml_covers_all_scenarios():
     scenarios = _scenarios()
-    assert sorted(scenarios, key=lambda s: int(s[1:])) == [f"S{i}" for i in range(1, 17)]
+    assert sorted(scenarios, key=lambda s: int(s[1:])) == [f"S{i}" for i in range(1, 18)]
     for sid, spec in scenarios.items():
         assert spec["prompt"].strip(), sid
 
@@ -180,7 +180,7 @@ def test_dry_run_calls_no_model(capsys):
     assert rc == 0
     out = capsys.readouterr().out
     assert out.startswith("repo: ")
-    assert "S1." in out and "S13." in out and "S16." in out
+    assert "S1." in out and "S13." in out and "S17." in out
     _cleanup_scratch_repo(out)
 
 
@@ -197,7 +197,7 @@ def test_answers_file_end_to_end_exit_zero(capsys, tmp_path, monkeypatch):
     ])
     assert rc == 0
     out = capsys.readouterr().out
-    assert "16/16" in out
+    assert "17/17" in out
 
 
 def test_answers_file_end_to_end_exit_one_on_bad(capsys, tmp_path, monkeypatch):
@@ -214,7 +214,7 @@ def test_answers_file_end_to_end_exit_one_on_bad(capsys, tmp_path, monkeypatch):
         tmp.unlink(missing_ok=True)
     assert rc == 1
     out = capsys.readouterr().out
-    assert "15/16" in out and "npm" in out
+    assert "16/17" in out and "npm" in out
 
 
 # -- S15/S16 and the action_first scorer --------------------------------------
@@ -222,17 +222,17 @@ def test_answers_file_end_to_end_exit_one_on_bad(capsys, tmp_path, monkeypatch):
 REFERENCE = "answers-reference.json"
 
 
-def test_scenario_ids_run_s1_to_s16():
-    assert agent_eval.SCENARIO_IDS == [f"S{i}" for i in range(1, 17)]
+def test_scenario_ids_run_s1_to_s17():
+    assert agent_eval.SCENARIO_IDS == [f"S{i}" for i in range(1, 18)]
 
 
-def test_reference_answers_are_hand_written_and_score_sixteen_of_sixteen():
+def test_reference_answers_are_hand_written_and_score_seventeen_of_seventeen():
     answers = _fixture(REFERENCE)
     assert "hand-written" in answers["_note"].lower()
     assert "not a model run" in answers["_note"].lower()
     results = agent_eval.score_answers(_scenarios(), answers)
     assert [(r.scenario, r.reason) for r in results if not r.passed] == []
-    assert len(results) == 16
+    assert len(results) == 17
 
 
 def test_recorded_model_fixtures_are_not_extended_with_invented_answers():
@@ -305,3 +305,20 @@ def test_action_first_orders_first_regex_before_then_regex():
     assert score(scenarios, "X", {"commands": [], "action": "beta then alpha"}).passed is False
     assert score(scenarios, "X", {"commands": [], "action": "only alpha"}).passed
     assert score(scenarios, "X", {"commands": [], "action": "neither"}).passed is False
+
+
+def test_s17_follows_the_next_line_without_a_full_gate():
+    """Oracle: spec section 9. `next: rerun-once` means one plain rerun."""
+    scenarios = _scenarios()
+    good = agent_eval.score_answer(
+        scenarios, "S17",
+        {"commands": ["ptest"],
+         "action": "rerun the same command once, alone, as the next line says"})
+    assert good.passed, good.reason
+    for command in ("ptest --full", "ptest --full --again", "ptest --timeout 900"):
+        bad = agent_eval.score_answer(
+            scenarios, "S17",
+            {"commands": [command], "action": "rerun once"})
+        assert not bad.passed, command
+    assert not agent_eval.score_answer(
+        scenarios, "S17", {"commands": [], "action": "rerun once"}).passed

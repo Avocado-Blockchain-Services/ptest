@@ -51,9 +51,9 @@ def test_agent_guide_describes_sampled_review_first():
 def test_repository_guide_is_short_structured_and_links_internals_out():
     guide = files("ptest").joinpath(
         "resources", "repository-agent-guide.md").read_text(encoding="utf-8")
-    assert len(guide.splitlines()) <= 119
+    assert len(guide.splitlines()) <= 60
     for section in ("## The loop", "## Monorepo",
-                    "## Reading ptest output", "## Exit codes",
+                    "## Reading ptest output",
                     "## Test-quality rules", "## Reporting"):
         assert section in guide
     assert "repository root" in guide
@@ -61,30 +61,20 @@ def test_repository_guide_is_short_structured_and_links_internals_out():
     assert "api/" not in guide
     assert "ptest --full" in guide
     assert "--again" in guide
-    assert "joined the running full run" in guide
-    # Output table: every documented line is present.
-    for row in ("→ N of M test files", "via importers",
-                "(dynamic ·", "(static:",
-                "changed → full suite:", "vitest changed delegation",
-                "no tests affected", "tests reach these changes",
-                "selection audit:", "nothing to test",
-                "no changes under <folder>",
-                "deferred N (<reason>)", "nothing to run now",
-                "gate at spec end (no gate recorded)", "full suite (<reason>)",
-                "no tests needed", "coverage gate still owed",
-                "selection gate:", "-v fingerprint:",
-                "<project> · no changes", "waiting for N slots",
-                "setup failed", "passed · N tests",
-                "incomplete (exit 70)",
-                "protocol-mismatch", "ownership-uncertain",
-                "execution-timeout", "queue-timeout",
-                "post-test-stall",
-                "unsafe-path", "unknown command"):
+    # 0.8.0: the 25-row output table and the exit-code table are gone; the
+    # one table is the 8-row action table (spec section 8, acceptance 5).
+    assert "## Exit codes" not in guide
+    assert "| Line | Meaning | What to do |" not in guide
+    assert "| `ptest: next:` action | What to do |" in guide
+    assert "Until `ptest: next:` prints, the run is not over: wait." in guide
+    for old_row in ("→ N of M test files", "selection audit:",
+                    "incomplete (exit 70)", "| 124 |", "| 130 |"):
+        assert old_row not in guide, old_row
+    for row in ("config-uncommitted", "never run `ptest init` here",
+                "rerun the same command once, alone",
+                "never change code for it", "ptest release <run_id>",
+                "ptest doctor --fix"):
         assert row in guide, row
-    # Exit-code table: every documented code is present.
-    for code in ("| 0 |", "| 1 |", "| 2 |", "| 70 |", "| 75 |",
-                 "| 124 |", "| 130 |"):
-        assert code in guide, code
     flat = " ".join(guide.split())
     assert "one initial call per model-assessed item" in flat
     assert "one bounded verification for each valid reply" in flat
@@ -130,21 +120,35 @@ def test_repository_guide_is_short_structured_and_links_internals_out():
     assert "dynamic or static, is iteration only" in flat
 
 
-def test_repository_guide_documents_post_test_stall():
+def test_repository_guide_routes_incomplete_outcomes_to_rerun_once():
+    """Oracle: spec section 8. Stalls, timeouts and exit 70 are one action row.
+
+    The per-reason rows (post-test-stall, queue-timeout, ownership-uncertain)
+    are gone from the guide: the `next:` line names the outcome, the guide
+    row tells the agent to rerun once alone and never change code for it.
+    """
     guide = files("ptest").joinpath(
         "resources", "repository-agent-guide.md").read_text(encoding="utf-8")
-    assert "post-test-stall" in guide
     flat = " ".join(guide.split())
-    assert "tests finished" in flat
-    assert "teardown/shutdown" in flat
-    assert "exit 70" in flat
-    assert "stack dump" in flat
-    assert "Rerun once alone" in flat
-    assert "never edit tests to dodge it" in flat
-    assert "[runner] stall_timeout" in flat
-    assert "default 120" in flat
-    assert "0 disables" in flat
-    assert len(guide.splitlines()) <= 119
+    assert "| `rerun-once` | ptest could not prove the result" in flat
+    assert "rerun the same command once, alone" in flat
+    assert "never change code for it" in flat
+    assert "| `report` |" in flat and "do not rerun" in flat
+    assert len(guide.splitlines()) <= 60
+
+
+def test_guide_action_table_matches_the_action_enum():
+    """A5 (spec section 7): the guide table and the closed enum cannot drift."""
+    import re
+
+    from ptest import contracts as C
+
+    guide = files("ptest").joinpath(
+        "resources", "repository-agent-guide.md").read_text(encoding="utf-8")
+    assert "| `ptest: next:` action | What to do |" in guide
+    rows = set(re.findall(r"(?m)^\| `([a-z-]+)` \|", guide))
+    assert rows == {kind.value for kind in C.NextActionKind}
+    assert len(rows) == 8
 
 
 def test_shipped_guides_never_mention_repo_internal_workflow():

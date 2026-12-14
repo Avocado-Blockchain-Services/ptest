@@ -225,16 +225,14 @@ def test_release_never_calls_update_check(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
 
 
-def test_guide_row_names_release_and_docs_match_resource():
+def test_guide_run_row_names_release_and_docs_match_resource():
     from importlib.resources import files
 
     resource = files("ptest").joinpath(
         "resources", "repository-agent-guide.md").read_text(encoding="utf-8")
-    assert ("| `ownership-uncertain` | ptest could not prove that a run's processes "
-            "are gone (a run started in another sandbox is judged by its lease "
-            "lock only, which cannot see processes that run left behind)" in resource)
+    # 0.8.0: the per-reason table row is gone; the `run` action row names it.
+    assert "| `run` | Run exactly the command shown" in resource
     assert "`ptest release <run_id>`" in resource
-    assert "cannot see processes that run left behind" in resource
     root = Path(__file__).resolve().parent.parent.parent
     docs = (root / "docs" / "ptest-agent.md").read_text(encoding="utf-8")
     assert docs == resource

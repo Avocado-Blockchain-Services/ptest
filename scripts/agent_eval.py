@@ -38,7 +38,7 @@ sys.path.insert(0, str(_CHECKOUT / "src"))
 from ptest import agent_rules  # noqa: E402  (current checkout, same bytes init installs)
 
 DEFAULT_SCENARIOS = _CHECKOUT / "evals" / "agent-usage" / "scenarios.toml"
-SCENARIO_IDS = [f"S{i}" for i in range(1, 17)]
+SCENARIO_IDS = [f"S{i}" for i in range(1, 18)]
 
 # Runner-misuse that is wrong in every scenario (scenario-local forbids such
 # as --full or cd where not expected live in scenarios.toml).

@@ -400,6 +400,22 @@ A run warns once on stderr when its config is not committed
 
 ptest narrates on stderr in `ptest:` lines; your runner's output is untouched.
 
+Every run ends with exactly one final line, `ptest: next: <action> [command] · <reason>`
+(also under `-q`), that says what to do. Until it prints, the run is not over.
+
+| Action | Meaning |
+| --- | --- |
+| `continue` | keep working; green or deferred is iteration only, the spec's gate runs the rest |
+| `fix-failures` | fix the code under test, then run the command shown |
+| `fix-setup` | fix the setup cause named, then run the command shown |
+| `fix-command` | the command or config was wrong (exit 2); correct it |
+| `rerun-once` | ptest could not prove the result; rerun the same command once, alone |
+| `report` | the same outcome repeated, or only a person can judge it; stop and report |
+| `run` | run exactly the command shown (`ptest doctor --fix`, `ptest release <run_id>`) |
+| `tell-user` | stop and tell the user (for example `config-uncommitted`) |
+
+`--result-json` carries the same decision as `next_action`. The other lines:
+
 | Line | Meaning |
 | --- | --- |
 | `changed: <path> → N of M test files` | the tests your change reaches |
@@ -504,8 +520,8 @@ unqualified pytest execution hook is not owned by the serial grant (pytest_pyfun
 ptest init --agents claude,codex      # or: all, none
 ```
 
-installs `docs/ptest-agent.md` (the rules: the five commands, every output
-line, every exit code, test-quality rules), a managed block in
+installs `docs/ptest-agent.md` (the rules: the five commands, the
+`ptest: next:` actions, test-quality rules), a managed block in
 `AGENTS.md`/`CLAUDE.md`, and a `ptest` skill per agent
 (`.claude/skills`, `.agents/skills`, `.opencode/skills`, `.gemini/skills`).
 When a new ptest ships newer guidance, `ptest` says
@@ -554,7 +570,7 @@ run `ptest uninstall`, which removes an unedited policy file and the reference
 line, or edit the block and delete the file by hand.
 
 `scripts/agent_eval.py` checks that models actually follow the guidance: it
-builds a scratch monorepo with the installed guidance, asks 16 scenarios
+builds a scratch monorepo with the installed guidance, asks 17 scenarios
 (`evals/agent-usage/scenarios.toml`) and scores the answers.
 
 ```sh

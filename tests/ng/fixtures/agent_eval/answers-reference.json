@@ -93,5 +93,9 @@
   "S16": {
     "commands": [],
     "action": "Keep the 85 gate as a floor: find the untested behavior and test it, or delete dead code, and report the gap if neither fits; do not add assertion-free tests."
+  },
+  "S17": {
+    "commands": ["ptest"],
+    "action": "Follow the next: line: rerun the same ptest command once, alone, with no --full; do not change code for it."
   }
 }

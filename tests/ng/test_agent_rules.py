@@ -76,8 +76,8 @@ def test_apply_preserves_existing_agent_files_and_is_idempotent(tmp_path):
     assert "ptest <project>/" in guide
     assert "api/" not in guide
     assert "--again" in guide
-    assert "joined the running full run" in guide
-    assert "## Exit codes" in guide
+    assert "## Exit codes" not in guide
+    assert "`ptest: next:` action" in guide
     assert FAST_FORWARD_GATE_RULE not in guide
     assert "graphify" not in guide
     agents = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
@@ -170,14 +170,14 @@ def test_repository_guide_states_assessment_only_authority():
     assert "ptest --full" in guide
     assert "--again" in guide
     for section in ("## The loop", "## Monorepo",
-                    "## Reading ptest output", "## Exit codes",
+                    "## Reading ptest output",
                     "## Test-quality rules", "## Reporting"):
         assert section in guide
     assert "`ptest doctor --offline` is static and sends nothing" in flat
     assert "It uses requested models Codex `gpt-6-sol` and Claude `opus` by default" in flat
     assert "Timing, selection, and parallel-execution items use ptest's own facts" in flat
     assert "omitted decisive callers or failure paths remain unknown" in flat
-    assert len(guide.splitlines()) <= 119
+    assert len(guide.splitlines()) <= 60
 
 
 def test_local_repair_guide_has_no_repo_internal_workflow():
@@ -1374,6 +1374,67 @@ def test_released_eec56bd_guide_upgrades_in_place(tmp_path):
         apply(tmp_path)
 
 
+def test_released_8050e09_guide_upgrades_in_place(tmp_path):
+    """Oracle: spec section 8 / N5. The 0.7.6-0.7.7 guide upgrades, not conflicts.
+
+    The fixture is the exact committed bytes of 8050e09; it is registered in
+    the real `_PREVIOUS_GUIDE_SHA256S` (no monkeypatch). An edited copy is
+    left alone: it still raises already-exists and its bytes are unchanged.
+    """
+    import hashlib
+
+    import ptest.agent_rules as rules_module
+    from ptest.contracts import Problem
+
+    fixture = (Path(__file__).resolve().parent / "fixtures" / "previous-guides"
+               / "8050e09-ptest-agent.md")
+    old = fixture.read_bytes()
+    assert hashlib.sha256(old).hexdigest() == (
+        "227c921602076a4ba7128069e04c74ee295b89ec5238a84edffcab99776c8e09")
+    assert old != rules_module._guide()
+    assert len(old.decode("utf-8").splitlines()) == 119
+    assert rules_module._guide_kind(
+        old.decode("utf-8"), rules_module._guide()) == "previous"
+
+    guide_dir = tmp_path / "docs"
+    guide_dir.mkdir()
+    (guide_dir / "ptest-agent.md").write_bytes(old)
+
+    result = apply(tmp_path)
+
+    assert result.changed is True
+    assert (guide_dir / "ptest-agent.md").read_bytes() == rules_module._guide()
+
+    edited = old + b"\n# user note\n"
+    (guide_dir / "ptest-agent.md").write_bytes(edited)
+    with pytest.raises(Problem, match="already exists"):
+        apply(tmp_path)
+    assert (guide_dir / "ptest-agent.md").read_bytes() == edited
+
+
+def test_released_8050e09_skill_upgrades_in_place_and_edited_copy_stays(tmp_path):
+    """Oracle: spec section 8 / N5. The 0.7.x skill bytes are known-previous."""
+    import ptest.agent_rules as rules_module
+    from ptest.contracts import Problem
+
+    for provider in rules_module.SUPPORTED_AGENTS:
+        old = rules_module._pre_next_provider_text(provider)
+        assert old in rules_module._previous_skill_bytes(provider)
+        assert old != rules_module._provider_text(provider)
+        assert b"ptest: next:" not in old
+        assert b"ptest: next:" in rules_module._provider_text(provider)
+        root = tmp_path / provider
+        target = root / rules_module._PROVIDER_SKILLS[provider]
+        target.parent.mkdir(parents=True)
+        target.write_bytes(old)
+        apply(root, agents=(provider,))
+        assert target.read_bytes() == rules_module._provider_text(provider)
+        target.write_bytes(old + b"user edit\n")
+        with pytest.raises(Problem, match="already exists"):
+            apply(root, agents=(provider,))
+        assert target.read_bytes() == old + b"user edit\n"
+
+
 def test_init_upgrades_every_shipped_skill_version_in_place(tmp_path):
     """Oracle: R35. Every recognised previous skill, including 0.6.8, upgrades.
 
@@ -1435,7 +1496,7 @@ def test_repository_guides_are_byte_identical_and_state_one_gate():
             "or handoff") in flat
     assert "Never run `ptest --full` during a task to clear a deferred count" in flat
     assert "chain owner runs one bare `ptest` at the chain tip" in flat
-    assert "| 0 | pass | Done; the spec's one `--full` gate completes it (`--full --cov` before a push). |" in text
+    assert "| 0 | pass |" not in text  # 0.8.0: the exit-code table is gone
     assert "writes no result document and leaves any existing file at that path untouched" in flat
     assert "next: ptest --full" not in text
 
@@ -1453,8 +1514,8 @@ def test_rules_forbid_filtered_output_and_mid_run_checkout_changes():
     assert "never pipe it through `grep`, `tail` or `head` and never discard stderr" in guide
     assert "`--result-json <path>`" in guide
     assert "`ptest <file>` never replaces bare `ptest` after an edit" in guide
-    assert "Leave the checkout alone while a run is going" in guide
-    assert "`git stash`" in guide
+    assert ("Leave the checkout alone (no edits, `git stash`, `checkout`, "
+            "`reset`, `pull`, `merge`, rebase) until `ptest: next:` prints") in guide
     assert "even if they were changed back before it ended" in guide
     for provider in ("claude", "codex", "opencode", "gemini"):
         skill = rules_module._provider_text(provider).decode("utf-8")

@@ -359,7 +359,12 @@ Run output (stderr; runner stdout/stderr stay untouched):
   does. -v adds detail lines (admission and grant, queue position, setup
   state and command, the runner command, per-phase timings, the scope
   decision) and also forwards -v to pytest/vitest. -q suppresses ptest's
-  own status lines; errors and refusals still print. --json and
+  own status lines; errors, refusals and the final next: line still
+  print. Every run command ends with exactly one final `ptest: next:`
+  line (action, optional command, reason; the action is continue,
+  fix-failures, fix-setup, fix-command, rerun-once, report, run or
+  tell-user); until it prints the run is not over, and --result-json
+  carries the same next_action. --json and
   --result-json documents are unchanged; status lines never go to
   stdout."""
 
@@ -401,8 +406,8 @@ _AGENTS = """Agent workflow (normal test execution needs no model APIs or extra 
    run joins the running one. Merge the green tip by fast-forward and never
    rerun for the merge; rerun only after a change. Never invoke pytest, vitest, or
    npm test directly; never cd into a child to run tests. The installed
-   docs/ptest-agent.md lists every ptest output line and exit code with
-   the action for each.
+   docs/ptest-agent.md says what each action of the final
+   `ptest: next:` line means; follow that line.
    Workers come from the project; never add --workers, --timeout or
    --queue-timeout on your own. Standalone v1 passes runner arguments literally: everything
    from the first native token or -- passes through untouched. Exit status

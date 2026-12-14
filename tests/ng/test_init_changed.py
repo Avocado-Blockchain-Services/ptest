@@ -83,7 +83,7 @@ def test_repository_guide_default_loop_is_changed():
 
     guide = files("ptest").joinpath(
         "resources", "repository-agent-guide.md").read_text(encoding="utf-8")
-    assert len(guide.splitlines()) <= 119
+    assert len(guide.splitlines()) <= 60
     assert "| After each edit | bare `ptest` with NO project name: it runs only the tests your change reaches |" in guide
     assert "| Changed tests under one folder | `ptest <folder>`, e.g. `ptest <project>/tests` |" in guide
     assert "| One test file (always runs it) | `ptest <file>`, e.g. `ptest <project>/tests/test_x.py` |" in guide
