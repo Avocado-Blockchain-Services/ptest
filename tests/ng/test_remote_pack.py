@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -302,6 +303,33 @@ def test_change_between_listing_and_pack_raises(case, repo, swap):
     with pytest.raises(RP.ChangedDuringRun):
         RP.write_pack(listing, run_dir)
     assert not (run_dir.path / RP.TAR_NAME).exists()
+
+
+def test_truncated_while_reading_raises_changed_during_run(case, repo, monkeypatch):
+    # Oracle: any change between listing and packing is ChangedDuringRun (D7/D8), never a refusal.
+    listing = RP.list_sources(_config(case, repo))
+    real = tarfile.TarFile.addfile
+
+    def truncating(self, info, fileobj=None):
+        if info.name.endswith("src/a.py"):
+            os.truncate(repo / "src/a.py", 0)
+        return real(self, info, fileobj)
+
+    monkeypatch.setattr(tarfile.TarFile, "addfile", truncating)
+    with pytest.raises(RP.ChangedDuringRun):
+        RP.write_pack(listing, RP.create_run_dir(case.domain()))
+
+
+def test_symlink_parent_swapped_raises_changed_during_run(case, repo):
+    # Oracle: same invariant for symlink entries; a swapped parent dir is a change, not unsafe-path.
+    os.makedirs(repo / "lnk")
+    os.symlink("../src/a.py", repo / "lnk/l.py")
+    listing = RP.list_sources(_config(case, repo))
+    shutil.copytree(repo / "lnk", repo / "lnk-copy", symlinks=True)
+    shutil.rmtree(repo / "lnk")
+    os.symlink("lnk-copy", repo / "lnk")
+    with pytest.raises(RP.ChangedDuringRun):
+        RP.write_pack(listing, RP.create_run_dir(case.domain()))
 
 
 def test_vanished_file_between_listing_and_pack_raises(case, repo):

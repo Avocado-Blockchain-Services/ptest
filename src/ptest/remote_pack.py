@@ -236,6 +236,8 @@ def _add_regular(archive: tarfile.TarFile, base: Path, entry: Entry) -> None:
             tar_info.mode = 0o755 if info.st_mode & 0o111 else 0o644
             with io.FileIO(fd, "rb", closefd=False) as handle:
                 archive.addfile(tar_info, handle)
+            if _stamp(os.fstat(fd)) != entry.stamp:
+                raise ChangedDuringRun(entry.member)
     except ChangedDuringRun:
         raise
     except (source._Unavailable, FileNotFoundError, NotADirectoryError, tarfile.TarError) as exc:
@@ -243,13 +245,23 @@ def _add_regular(archive: tarfile.TarFile, base: Path, entry: Entry) -> None:
     except C.Problem as exc:
         raise ChangedDuringRun(entry.member) from exc
     except OSError as exc:
+        if exc.errno is None:   # tarfile: "unexpected end of data" (file truncated while read)
+            raise ChangedDuringRun(entry.member) from exc
         if exc.errno in (errno.ELOOP, errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.ENXIO):
             raise ChangedDuringRun(entry.member) from exc
         raise _problem("unsafe-path", f"cannot read {entry.path}") from exc
 
 
+def _lstat_changed(base: Path, entry: Entry) -> os.stat_result | None:
+    """``_lstat`` for an entry already listed: a refusal now means the tree changed."""
+    try:
+        return _lstat(base, entry.member)
+    except C.Problem as exc:
+        raise ChangedDuringRun(entry.member) from exc
+
+
 def _add_symlink(archive: tarfile.TarFile, base: Path, entry: Entry) -> None:
-    info = _lstat(base, entry.member)
+    info = _lstat_changed(base, entry)
     if info is None or _stamp(info) != entry.stamp:
         raise ChangedDuringRun(entry.member)
     try:
@@ -260,7 +272,7 @@ def _add_symlink(archive: tarfile.TarFile, base: Path, entry: Entry) -> None:
     tar_info = _info(entry, kind=tarfile.SYMTYPE)
     tar_info.linkname, tar_info.mode = target, 0o777
     archive.addfile(tar_info)
-    again = _lstat(base, entry.member)
+    again = _lstat_changed(base, entry)
     if again is None or _stamp(again) != entry.stamp:
         raise ChangedDuringRun(entry.member)
 
