@@ -7,6 +7,9 @@
   a suite that lives in a single folder spreads across tasks instead of
   planning to one. A single file is still never split. Development mode
   only (`PTEST_REMOTE=fake`); nothing changes without it.
+- Tests: a 0.8.0 `next:` test failed when it ran first in its worker,
+  because the once-per-run `-v` hint carried over between two runs in one
+  process. Each run in that test now starts fresh, as `ptest` itself does.
 
 ## 0.9.0
 

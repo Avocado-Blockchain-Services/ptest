@@ -61,6 +61,9 @@ def _run(root, domain, *, mode=C.Mode.SCOPED, name="out.json", **options):
     config = config_api.resolve_config(root).config
     path = root / name
     path.unlink(missing_ok=True)
+    # Each call is one run, as cli.main makes it: the once-per-run -v hint
+    # must not depend on which test ran earlier in this worker.
+    progress.reset()
     result = operations.execute(domain, config, C.RunRequest(
         mode=mode, result_path=name, **options))
     return result, json.loads(path.read_text(encoding="utf-8"))
