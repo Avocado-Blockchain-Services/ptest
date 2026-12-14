@@ -3644,7 +3644,8 @@ def _end(ledger: _Ledger, code: int) -> None:
         line = next_action.render_line(decision, color=sys.stderr.isatty())
     except Exception:
         line = next_action.render_line(next_action.UNAVAILABLE)
-    print(line, file=sys.stderr, flush=True)
+    sys.stderr.write(line + "\n")
+    sys.stderr.flush()
 
 
 def _emit_reasons(result) -> None:
