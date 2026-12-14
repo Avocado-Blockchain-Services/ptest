@@ -233,11 +233,31 @@ def _drain_bounded(proc: subprocess.Popen, deadline_s: float) -> tuple:
     except (OSError, subprocess.TimeoutExpired):
         pass
     return bytes(buffers[0]), bytes(buffers[1])
+NEXT_LINE_PREFIX = "ptest: next: "
+
+
+def split_next(err: str) -> tuple[str, str | None]:
+    """Split a run's stderr into (everything before, final ``next:`` line).
+
+    The ``next:`` line is the last line ptest writes (0.8.0, D3). Returns the
+    text unchanged and None when the last line is not one. Never raises.
+    """
+    body = err[:-1] if err.endswith("\n") else err
+    start = body.rfind("\n") + 1
+    last = body[start:]
+    if not last.startswith(NEXT_LINE_PREFIX):
+        return err, None
+    return err[:start], last
+
+
 class Completed(NamedTuple):
     code: int
     stdout: bytes
     stderr: bytes
     result: dict | None
+    # The final ``ptest: next: ...`` stderr line (moved out of ``stderr`` so
+    # every pre-0.8.0 end-line assertion keeps its bytes), or None.
+    next_line: str | None = None
 
 
 class PipeBarrier:
@@ -573,11 +593,15 @@ class CaseFactory:
         export_name = export_rel if export_rel is not None else caller_export
         if export_name is not None:
             parsed = _read_export_file(Path(root), export_name)
+        rest, next_line = split_next(stderr.decode("utf-8", "surrogateescape"))
+        if next_line is not None:
+            stderr = rest.encode("utf-8", "surrogateescape")
         return Completed(
             code=proc.returncode,
             stdout=stdout,
             stderr=stderr,
             result=parsed,
+            next_line=next_line,
         )
 
     def barrier(self, name: str) -> PipeBarrier:

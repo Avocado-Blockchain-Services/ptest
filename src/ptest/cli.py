@@ -22,7 +22,7 @@ from typing import Sequence
 from . import agent_assessment, agent_providers, agent_rules, config as config_api
 from . import contracts as C
 from . import doctor, doctor_fix, executability, files, help as help_api, history
-from . import init_render, init_smoke, lastgreen
+from . import init_render, init_smoke, lastgreen, next_action
 from . import operations, platform, progress, recommendations, scheduler
 from . import uninstall as uninstall_api
 from . import update as update_api
@@ -3545,6 +3545,108 @@ def _is_test_file_token(token: str) -> bool:
             or base.endswith("_test.py"))
 
 
+class _Ledger:
+    """What one run-command invocation decided: ``(label, NextAction)`` entries.
+
+    Reset per ``main`` call. The end helper aggregates the entries into the
+    one final ``ptest: next:`` line (0.8.0). ``order`` maps monorepo child
+    declarations to their declared position, because children may finish in
+    any order.
+    """
+
+    def __init__(self) -> None:
+        self.entries: list[tuple[str, C.NextAction]] = []
+        self.order: dict[str, int] = {}
+        self.config_uncommitted = False
+
+
+_LEDGER: _Ledger | None = None
+#: Bare verdict phrases ptest owns for a run that executed nothing.
+_NOTHING_TO_TEST = "nothing to test"
+_NO_TESTS_AFFECTED = "no tests affected"
+_GATE_HINTS = (progress.GATE_HINT, progress.GATE_HINT_NO_GATE)
+
+
+def _record_no_run(label: str = "", *, deferred: str | None = None,
+                   hint: str | None = None,
+                   note: str = _NOTHING_TO_TEST) -> None:
+    """Record the decision of an outcome that ran no tests (exit 0)."""
+    ledger = _LEDGER
+    if ledger is None:
+        return
+    ledger.entries.append((label, next_action.decide_safely(
+        lambda: next_action.NextInput(
+            exit_code=0, status=C.Status.NO_TESTS_NEEDED, deferred=deferred,
+            gate_hint=hint if hint in _GATE_HINTS else None, note=note,
+            config_uncommitted=ledger.config_uncommitted))))
+
+
+def _record_exit(code: int, problem_code: str | None = None) -> None:
+    """Record an early exit that never produced a RunResult."""
+    ledger = _LEDGER
+    if ledger is None:
+        return
+    ledger.entries.append(("", next_action.decide_safely(
+        lambda: next_action.NextInput(
+            exit_code=code, problem_code=problem_code,
+            config_uncommitted=ledger.config_uncommitted))))
+
+
+def _execute(domain: C.DomainPaths, config: C.Config, request: C.RunRequest,
+             *, label: str = ""):
+    """``operations.execute`` plus the decision of its result in the ledger."""
+    ledger = _LEDGER
+    if (ledger is not None and ledger.config_uncommitted
+            and not request.config_uncommitted):
+        request = replace(request, config_uncommitted=True)
+    result = operations.execute(domain, config, request)
+    if ledger is not None:
+        decision = getattr(result, "next_action", None)
+        if not isinstance(decision, C.NextAction):
+            decision = next_action.from_result(
+                result, config_uncommitted=ledger.config_uncommitted)
+        ledger.entries.append((label, decision))
+    return result
+
+
+def _is_run_command(raw_args: tuple, prefix: _CliPrefix) -> bool:
+    """Whether this invocation runs tests (it then ends with a ``next:`` line)."""
+    if prefix.command is not None:
+        return False
+    word = (raw_args[prefix.remainder_index]
+            if prefix.remainder_index < len(raw_args) else None)
+    return word not in {"help", "--help", "-h", "--version"}
+
+
+def _end(ledger: _Ledger, code: int) -> None:
+    """Print the one final ``ptest: next:`` line, also under ``-q``.
+
+    A failure to decide or render prints the unavailable line instead and
+    never changes the exit code (A4, N6).
+    """
+    try:
+        entries = sorted(ledger.entries,
+                         key=lambda item: ledger.order.get(item[0], -1))
+        if ledger.config_uncommitted:
+            told = [decision for _, decision in entries
+                    if decision.action is C.NextActionKind.TELL_USER]
+            decision = told[0] if told else next_action.decide_next(
+                next_action.NextInput(exit_code=code, config_uncommitted=True))
+            entries = [("", decision)]
+        if entries:
+            decision = next_action.aggregate(entries)
+        else:
+            decision = next_action.decide_next(
+                next_action.NextInput(exit_code=code))
+        if code != 0 and decision.action is C.NextActionKind.CONTINUE:
+            decision = next_action.decide_next(
+                next_action.NextInput(exit_code=code))
+        line = next_action.render_line(decision, color=sys.stderr.isatty())
+    except Exception:
+        line = next_action.render_line(next_action.UNAVAILABLE)
+    print(line, file=sys.stderr, flush=True)
+
+
 def _emit_reasons(result) -> None:
     """Print one result's reason lines, unless SIGINT cancelled the run.
 
@@ -3611,17 +3713,19 @@ def _notice_config_upgrade(resolution: C.ConfigResolution, parsed) -> None:
 
 
 def _warn_uncommitted_config(resolution: C.ConfigResolution, *,
-                             quiet: bool) -> None:
+                             quiet: bool) -> tuple[str, ...]:
     """One stderr line per executing run when config is not committed.
 
     Best effort only: never alters output or exit status, never fails a run.
+    Returns the uncommitted paths whether or not the line was printed
+    (``quiet`` only silences the print); ``()`` on any doubt.
     """
     try:
         if resolution.config is None and resolution.monorepo is None:
-            return
-        paths = worktree_api.uncommitted_config_files(resolution.root)
+            return ()
+        paths = tuple(worktree_api.uncommitted_config_files(resolution.root))
         if not paths:
-            return
+            return ()
         if len(paths) == 1:
             line = (f"ptest: {paths[0]} is not committed"
                     " — new worktrees won't have it")
@@ -3631,8 +3735,9 @@ def _warn_uncommitted_config(resolution: C.ConfigResolution, *,
             line = (f"ptest: {head}{tail} are not committed"
                     " — new worktrees won't have them")
         progress.emit(render.terminal_text(line), quiet=quiet)
+        return paths
     except Exception:
-        return
+        return ()
 
 
 def _normalize_scope_text(scope: str) -> str:
@@ -3956,8 +4061,11 @@ def _run_impact_standalone(parsed: ParsedArgs, resolution: C.ConfigResolution,
                 color=sys.stderr.isatty(),
                 no_green_run=parsed.base is None, deferred=deferred,
                 hint=hint), quiet=parsed.quiet)
+        _record_no_run(deferred=deferred, hint=hint,
+                       note=(_NO_TESTS_AFFECTED if impact.changed
+                             else _NOTHING_TO_TEST))
         return 0
-    result = operations.execute(domain, resolution.config, request)
+    result = _execute(domain, resolution.config, request)
     _note_run(domain, resolution.root, "", request, result,
               covers_project=True)
     _emit_reasons(result)
@@ -4028,7 +4136,7 @@ def _run_folder_monorepo(parsed: ParsedArgs, resolution: C.ConfigResolution,
                 f"{render.terminal_text(child_base.label)}")
         request = _run_scoped_request(parsed, argv, note=note, next_hint=True,
                                       selection=_VITEST_REPORT)
-        result = operations.execute(domain, target.config, request)
+        result = _execute(domain, target.config, request)
         _note_run(domain, resolution.root, target.declaration, request,
                   result, covers_project=whole)
         _emit_reasons(result)
@@ -4048,7 +4156,7 @@ def _run_folder_monorepo(parsed: ParsedArgs, resolution: C.ConfigResolution,
         else:
             request = _impact_run_request(parsed, impact, child_base,
                                           next_hint=True, reference=reference)
-        result = operations.execute(domain, target.config, request)
+        result = _execute(domain, target.config, request)
         _note_run(domain, resolution.root, target.declaration, request,
                   result, covers_project=whole)
         _emit_reasons(result)
@@ -4069,6 +4177,7 @@ def _run_folder_monorepo(parsed: ParsedArgs, resolution: C.ConfigResolution,
                 project, render.terminal_text(item.typed),
                 color=sys.stderr.isatty(), deferred=deferred, hint=hint),
                 quiet=parsed.quiet)
+        _record_no_run(deferred=deferred, hint=hint)
         return 0
     argv, deselect = _fit_folder_argv(impact, selected, always)
     request = _run_scoped_request(
@@ -4078,7 +4187,7 @@ def _run_folder_monorepo(parsed: ParsedArgs, resolution: C.ConfigResolution,
         conditional=_filter_folder_conditional(
             _conditional_entries(impact), tuple(selected), tuple(always)),
         selection=_selection_report(impact))
-    result = operations.execute(domain, target.config, request)
+    result = _execute(domain, target.config, request)
     _note_run(domain, resolution.root, target.declaration, request, result,
               covers_project=whole)
     _emit_reasons(result)
@@ -4102,7 +4211,7 @@ def _run_full_folder_monorepo(parsed: ParsedArgs,
         parsed, tuple(argv),
         note=_all_under_note(tuple(item.typed for item in split.folders)),
         next_hint=True)
-    result = operations.execute(domain, split.target.config, request)
+    result = _execute(domain, split.target.config, request)
     _note_run(domain, resolution.root, split.target.declaration, request,
               result, covers_project=whole)
     _emit_reasons(result)
@@ -4134,7 +4243,7 @@ def _run_folder_standalone(parsed: ParsedArgs,
                 f" → vitest --changed {render.terminal_text(base.label)}")
         request = _run_scoped_request(parsed, argv, note=note, next_hint=True,
                                       selection=_VITEST_REPORT)
-        result = operations.execute(domain, resolution.config, request)
+        result = _execute(domain, resolution.config, request)
         _note_run(domain, resolution.root, "", request, result,
                   covers_project=whole)
         _emit_reasons(result)
@@ -4149,7 +4258,7 @@ def _run_folder_standalone(parsed: ParsedArgs,
         else:
             request = _impact_run_request(parsed, impact, base,
                                           next_hint=True, reference=reference)
-        result = operations.execute(domain, resolution.config, request)
+        result = _execute(domain, resolution.config, request)
         _note_run(domain, resolution.root, "", request, result,
                   covers_project=whole)
         _emit_reasons(result)
@@ -4169,6 +4278,7 @@ def _run_folder_standalone(parsed: ParsedArgs,
                 project, render.terminal_text(typed),
                 color=sys.stderr.isatty(), deferred=deferred, hint=hint),
                 quiet=parsed.quiet)
+        _record_no_run(deferred=deferred, hint=hint)
         return 0
     argv, deselect = _fit_folder_argv(impact, selected, always)
     request = _run_scoped_request(
@@ -4178,7 +4288,7 @@ def _run_folder_standalone(parsed: ParsedArgs,
         conditional=_filter_folder_conditional(
             _conditional_entries(impact), tuple(selected), tuple(always)),
         selection=_selection_report(impact))
-    result = operations.execute(domain, resolution.config, request)
+    result = _execute(domain, resolution.config, request)
     _note_run(domain, resolution.root, "", request, result,
               covers_project=whole)
     _emit_reasons(result)
@@ -4196,7 +4306,7 @@ def _run_full_folder_standalone(parsed: ParsedArgs,
     request = _run_scoped_request(parsed, argv,
                                   note=_all_under_note(typeds),
                                   next_hint=True)
-    result = operations.execute(domain, resolution.config, request)
+    result = _execute(domain, resolution.config, request)
     _note_run(domain, resolution.root, "", request, result,
               covers_project=whole)
     _emit_reasons(result)
@@ -4273,9 +4383,10 @@ def _run_monorepo_automatic(parsed: ParsedArgs, children,
     first_failure = 0
     cancelled = False
     for child in children:
-        result = operations.execute(
+        result = _execute(
             domain, child.config,
-            C.RunRequest(
+            label=child.declaration,
+            request=C.RunRequest(
                 mode=C.Mode.AUTOMATIC, base=parsed.base,
                 workers=parsed.workers,
                 queue_timeout_s=parsed.queue_timeout_s,
@@ -4337,6 +4448,7 @@ def _run_impact_monorepo(parsed: ParsedArgs, resolution: C.ConfigResolution,
                 color=sys.stderr.isatty(),
                 no_green_run=parsed.base is None, hint=hint),
                 quiet=parsed.quiet)
+        _record_no_run(hint=hint)
         return 0
     started = time.monotonic()
     outcomes: list[tuple[int, C.Status, C.Counts | None]] = []
@@ -4365,8 +4477,16 @@ def _run_impact_monorepo(parsed: ParsedArgs, resolution: C.ConfigResolution,
                         _selection_report(impact))), file=sys.stderr)
             outcomes.append((0, C.Status.NO_TESTS_NEEDED, None))
             reports.append(_selection_report(impact))
+            _record_no_run(
+                child.declaration,
+                deferred=progress.format_deferred(_selection_report(impact)),
+                hint=progress.next_step(C.Status.PASSED,
+                                        _selection_report(impact)),
+                note=(_NO_TESTS_AFFECTED if impact.changed
+                      else _NOTHING_TO_TEST))
             continue
-        result = operations.execute(domain, child.config, request)
+        result = _execute(domain, child.config, request,
+                          label=child.declaration)
         _note_run(domain, resolution.root, child.declaration, request,
                   result, covers_project=True)
         _emit_reasons(result)
@@ -4415,9 +4535,24 @@ def _lease(item: C.LeaseView) -> dict:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Run ptest; every run-command invocation ends with one ``next:`` line."""
+    global _LEDGER
     raw_args = tuple(sys.argv[1:] if argv is None else argv)
     prefix = _walk_cli_prefix(raw_args)
     json_requested = _inspection_json_requested(raw_args, prefix)
+    previous = _LEDGER
+    ledger = _Ledger() if _is_run_command(raw_args, prefix) else None
+    _LEDGER = ledger
+    try:
+        code = _main(raw_args, prefix, json_requested)
+        if ledger is not None:
+            _end(ledger, code)
+        return code
+    finally:
+        _LEDGER = previous
+
+
+def _main(raw_args: tuple, prefix: _CliPrefix, json_requested: bool) -> int:
     try:
         parsed = _parse_args(raw_args, prefix)
         if parsed.command not in _UPDATE_CHECK_EXEMPT:
@@ -4453,6 +4588,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(render.terminal_text(
                     f"ptest: no ptest project for {rerouted[1]}"
                     " — run ptest init there"), file=sys.stderr)
+                _record_exit(2, "initialization-required")
                 return 2
             if rerouted is not None:
                 resolution, rebased = rerouted
@@ -4466,7 +4602,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if (resolution.problem is None
                 or resolution.problem.code != "config-uncommitted"):
             _warn_stale_guidance(resolution.root)
-        _warn_uncommitted_config(resolution, quiet=parsed.quiet)
+        if _warn_uncommitted_config(resolution, quiet=parsed.quiet) \
+                and _LEDGER is not None:
+            _LEDGER.config_uncommitted = True
         _notice_config_upgrade(resolution, parsed)
         if resolution.monorepo is not None:
             from . import monorepo
@@ -4474,6 +4612,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             platform.validate_state_outside_checkout(
                 domain, _state_anchor(resolution.root))
             children = monorepo.preflight_children(resolution.root, resolution.monorepo)
+            if _LEDGER is not None:
+                _LEDGER.order = {child.declaration: index
+                                 for index, child in enumerate(children)}
             if parsed.full:
                 def child_full_request() -> C.RunRequest:
                     return C.RunRequest(
@@ -4490,8 +4631,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
                 def run_full(child):
                     request = child_full_request()
-                    result = operations.execute(
-                        domain, child.config, request)
+                    result = _execute(
+                        domain, child.config, request, label=child.declaration)
                     skipped = operations.full_gate_skipped(result)
                     if not skipped:
                         # A skipped child ran nothing: it records no
@@ -4557,7 +4698,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 fixture_domain=parsed.fixture_domain,
                 verbose=parsed.verbose, quiet=parsed.quiet,
                 display_argv=parsed.runner_argv, coverage=parsed.coverage)
-            result = operations.execute(
+            result = _execute(
                 domain, split.target.config, scoped_request)
             _note_run(domain, resolution.root, split.target.declaration,
                       scoped_request, result,
@@ -4623,7 +4764,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             again=parsed.again,
             coverage=parsed.coverage,
         )
-        result = operations.execute(domain, resolution.config, request)
+        result = _execute(domain, resolution.config, request)
         _note_run(domain, resolution.root, "", request, result,
                   covers_project=(request.mode is C.Mode.FULL
                                   and not request.argv))
@@ -4633,10 +4774,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(render.terminal_text(f"ptest: {problem.message}"), file=sys.stderr)
         print(file=sys.stderr)
         print(help_api.overview(), file=sys.stderr)
+        _record_exit(2, problem.code)
         return 2
     except C.Problem as problem:
         kind = prefix.command or "run"
-        return _emit_error(problem, kind=kind, json_output=json_requested)
+        code = _emit_error(problem, kind=kind, json_output=json_requested)
+        _record_exit(code, problem.code)
+        return code
 
 
 def _inspection_json_requested(args: Sequence[str], prefix: _CliPrefix) -> bool:

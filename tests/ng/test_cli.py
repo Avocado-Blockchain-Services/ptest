@@ -13,7 +13,7 @@ from ptest import contracts as C
 from ptest.cli import main, parse_argv
 from ptest.runners import adapter_for, registered_kinds
 from factories_repo import fake_git_marker
-from support import git, init_git_repo, write_file, write_ptest_toml
+from support import git, init_git_repo, split_next, write_file, write_ptest_toml
 
 
 # Payload-only scratch label: ProviderResult.scratch never touches the
@@ -4279,7 +4279,9 @@ def test_t2_run_warns_once_for_untracked_config(
     assert main(("--fixture-domain", str(domain.root), "tests/test_x.py")) == 0
     assert len(calls) == 1
     captured = capsys.readouterr()
-    lines = [line for line in captured.err.splitlines()
+    before, final = split_next(captured.err)
+    assert final == "ptest: next: tell-user · .ptest.toml is not committed"
+    lines = [line for line in before.splitlines()
              if "not committed" in line]
     assert lines == ["ptest: .ptest.toml is not committed"
                      " — new worktrees won't have it"]
@@ -4296,7 +4298,9 @@ def test_t2_run_warning_quiet_and_committed_and_nongit(
     _fake_run(monkeypatch)
 
     assert main(("--fixture-domain", str(domain.root), "-q", "tests/test_x.py")) == 0
-    assert "not committed" not in capsys.readouterr().err
+    before, final = split_next(capsys.readouterr().err)
+    assert "not committed" not in before
+    assert final == "ptest: next: tell-user · .ptest.toml is not committed"
 
     git(root, "add", ".ptest.toml")
     git(root, "commit", "-q", "-m", "config")
@@ -4356,7 +4360,9 @@ def test_t2_run_warning_lists_untracked_monorepo_child(
 
     assert main(("--fixture-domain", str(domain.root), "web/tests/test_x.py")) == 0
     assert calls
-    lines = [line for line in capsys.readouterr().err.splitlines()
+    before, final = split_next(capsys.readouterr().err)
+    assert final == "ptest: next: tell-user · .ptest.toml is not committed"
+    lines = [line for line in before.splitlines()
              if "not committed" in line]
     assert len(lines) == 1
     assert "web/.ptest.toml" in lines[0]
