@@ -329,7 +329,8 @@ def test_unset_never_imports_a_remote_module(case):
         "    reasons=(), exit_code=0, status=C.Status.PASSED, counts=None)\n"
         "cli.main(('--fixture-domain', sys.argv[1], '--full'))\n"
         "cli.main(('--fixture-domain', sys.argv[1]))\n"
-        "print(sorted(m for m in sys.modules if m.startswith('ptest.remote')))\n")
+        "sys.stdout.write(repr(sorted(\n"
+        "    m for m in sys.modules if m.startswith('ptest.remote'))) + '\\n')\n")
     for value in (None, ""):
         env = {k: v for k, v in os.environ.items() if k != "PTEST_REMOTE"}
         if value is not None:
