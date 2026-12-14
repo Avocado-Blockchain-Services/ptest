@@ -589,3 +589,101 @@ def test_format_total_names_both_kinds_and_the_verdict():
     assert "simulated incomplete" in remote.format_total(1, 1, 70, 1.0)
     assert "simulated failed" in remote.format_total(1, 1, 2, 1.0)
     assert remote.format_total(1, 1, 1, 1.0).endswith("(exit 1)")
+
+
+# ---- final-review follow-ups (base §1 "run locally, unchanged"; D12) --------
+
+def _command_project(domain, name="cmd"):
+    root = domain.root / name
+    root.mkdir()
+    support.write_file(
+        root / ".ptest.toml",
+        support.ptest_toml_text(kind="command", launcher=("true",), args=(),
+                                full_args=(), project_id="44" * 16))
+    support.write_file(root / "input.txt", "one\n")
+    support.init_git_repo(root)
+    return root
+
+
+@pytest.mark.parametrize("flags", [("--cov",), ("--workers", "2"),
+                                   ("--no-setup",), ("--queue-timeout", "5")])
+def test_refused_flags_leave_a_project_the_fake_path_never_touches_local(
+        case, monkeypatch, capsys, flags):
+    """Review MEDIUM: a non-pytest project runs locally, so nothing is refused."""
+    domain = case.domain()
+    calls = _stub_local(monkeypatch, C.Status.PASSED, 0)
+    for root in (_command_project(domain), _monorepo_without_pytest(domain)):
+        calls.clear()
+        got, err, _ = _full(monkeypatch, capsys, root, domain, *flags)
+        assert "not available with PTEST_REMOTE" not in err
+        assert got == 0 and len(calls) == 1
+
+
+def _monorepo_without_pytest(domain):
+    root = domain.root / "monocmd2"
+    root.mkdir()
+    support.write_file(root / ".ptest.toml",
+                       'version = 2\n[monorepo]\nchildren = ["web"]\n')
+    support.write_file(
+        root / "web" / ".ptest.toml",
+        support.ptest_toml_text(kind="command", launcher=("true",), args=(),
+                                full_args=(), project_id="55" * 16))
+    support.write_file(root / "web" / "input.txt", "one\n")
+    support.init_git_repo(root)
+    return root
+
+
+def test_monorepo_refused_flag_with_a_pytest_child_runs_no_child(
+        case, monkeypatch, capsys):
+    domain = case.domain()
+    root = _monorepo(domain)
+    calls = _stub_local(monkeypatch, C.Status.PASSED, 0)
+    got, err, line = _full(monkeypatch, capsys, root, domain, "--cov")
+    assert got == 2 and "--cov" in err
+    assert calls == []
+    assert _next(line).startswith("fix-command")
+
+
+def _monorepo_local_first(domain):
+    root = domain.root / "mono-web-first"
+    root.mkdir()
+    support.write_file(root / ".ptest.toml",
+                       'version = 2\n[monorepo]\nchildren = ["web", "py"]\n')
+    support.write_file(root / "py" / ".ptest.toml", _pytest_toml("66" * 16))
+    support.write_file(root / "py" / "tests" / "test_a.py", _tests(3))
+    support.write_file(
+        root / "web" / ".ptest.toml",
+        support.ptest_toml_text(kind="command", launcher=("true",), args=(),
+                                full_args=(), project_id="77" * 16))
+    support.write_file(root / "web" / "input.txt", "one\n")
+    support.init_git_repo(root)
+    return root
+
+
+def test_monorepo_bad_scenario_is_refused_before_any_child_runs(
+        case, monkeypatch, capsys):
+    """Review LOW: PTEST_REMOTE_FAKE is validated once, before children."""
+    domain = case.domain()
+    root = _monorepo_local_first(domain)
+    calls = _stub_local(monkeypatch, C.Status.PASSED, 0)
+    got, err, line = _full(monkeypatch, capsys, root, domain, fake="bogus")
+    assert got == 2 and "PTEST_REMOTE_FAKE" in err
+    assert calls == []
+    assert _next(line).startswith("fix-command")
+
+
+def test_monorepo_simulated_ctrl_c_starts_no_later_local_child(
+        case, monkeypatch, capsys):
+    """Review LOW: after a simulated Ctrl-C no later child starts, of any kind."""
+    domain = case.domain()
+    root = _monorepo(domain)                     # children: py, then web
+    calls = _stub_local(monkeypatch, C.Status.PASSED, 0)
+
+    def interrupt(_seconds):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(remote, "_sleep", interrupt)
+    got, _, line = _full(monkeypatch, capsys, root, domain, fake="delay:0,hang:0")
+    assert got == 130
+    assert calls == []
+    assert _next(line) == f"report · simulated cancelled: {NOT_TESTED}"
+    assert _no_run_dirs(domain)

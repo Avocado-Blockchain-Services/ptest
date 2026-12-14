@@ -26,8 +26,6 @@ _REFUSED = (
     ("--result-json", lambda p: p.result_path is not None),
     ("--queue-timeout", lambda p: p.queue_timeout_set),
 )
-_VERDICTS = {C.Status.PASSED: "passed", C.Status.FAILED: "failed",
-             C.Status.INCOMPLETE: "incomplete", C.Status.CANCELLED: "cancelled"}
 
 # Test seams (D16): looked up at call time so tests can drive a fake clock.
 _monotonic = time.monotonic
@@ -58,7 +56,9 @@ def refused_flag(parsed) -> str | None:
 
 
 def _verdict(code: int) -> str:
-    return {130: "cancelled", 70: "incomplete", 79: "passed"}.get(code, "failed")
+    return {remote_merge.EXIT_CANCELLED: "cancelled",
+            remote_merge.EXIT_INCOMPLETE: "incomplete",
+            remote_merge.EXIT_SIMULATED_PASS: "passed"}.get(code, "failed")
 
 
 def format_total(codes_simulated: int, codes_local: int, code: int,

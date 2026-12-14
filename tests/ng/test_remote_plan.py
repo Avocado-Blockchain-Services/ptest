@@ -127,13 +127,17 @@ def test_zero_test_folder_is_not_a_unit_loose_files_one_unit_dot_root_one_unit(t
     a = _write(tmp_path, "tests/a/test_a.py")
     loose = [_write(tmp_path, "tests/test_l1.py"), _write(tmp_path, "tests/test_l2.py")]
     other = [_write(tmp_path, "tests/empty/helper.py")]
-    plan = _plan(tmp_path, ["tests"], [a, *loose, *other])
+    # Measured weights force two tasks, so "loose files stay together" can fail.
+    weights = {a: 300.0, loose[0]: 1.0, loose[1]: 1.0}
+    plan = _plan(tmp_path, ["tests"], [a, *loose, *other], weights=weights)
+    assert len(plan.buckets) == 2
     units = sorted(u for t in plan.units for u in t)
-    assert units == sorted(["tests/a", *loose]) or units == sorted(["tests/a", "tests/test_l1.py", "tests/test_l2.py"])
+    assert units == sorted(["tests/a", *loose])
     assert "tests/empty" not in units
-    # loose files stay together in one bucket
+    # loose files stay together in one bucket, apart from the heavy folder
     owners = {i for i, b in enumerate(plan.buckets) for f in b if f in loose}
     assert len(owners) == 1
+    assert a not in plan.buckets[owners.pop()]
 
     dot = _plan(tmp_path, ["."], [a, *loose])
     assert len(dot.buckets) == 1 and dot.units == ((".",),)

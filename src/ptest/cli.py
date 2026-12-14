@@ -4602,7 +4602,16 @@ def _main(raw_args: tuple, prefix: _CliPrefix, json_requested: bool) -> int:
             remote = _remote_api()
             remote.requested(remote_value)
             remote_full = parsed.full and not parsed.runner_argv
-            flag = remote.refused_flag(parsed) if remote_full else None
+            if remote_full:
+                # One validation before any child runs (a bad scenario
+                # must not follow a real local child's suite).
+                remote.remote_queue.parse_scenario(
+                    os.environ.get(remote.remote_queue.FAKE_ENV))
+
+        def refuse_remote_flag() -> None:
+            # Only a project the fake path takes refuses these flags; a
+            # project it never touches runs locally, unchanged (base §1).
+            flag = remote.refused_flag(parsed)
             if flag is not None:
                 raise _problem(
                     "invalid-config",
@@ -4696,6 +4705,9 @@ def _main(raw_args: tuple, prefix: _CliPrefix, json_requested: bool) -> int:
                     if (remote_full and child.config.runner.kind
                             is C.RunnerKind.PYTEST):
                         return run_simulated(child)
+                    if remote_full and cancelled:
+                        # A simulated Ctrl-C starts no later child.
+                        return remote_merge_api.EXIT_CANCELLED
                     request = child_full_request()
                     result = _execute(
                         domain, child.config, request, label=child.declaration)
@@ -4735,6 +4747,10 @@ def _main(raw_args: tuple, prefix: _CliPrefix, json_requested: bool) -> int:
                                 children, typed=split.files[0].typed))
                     return _run_full_folder_monorepo(
                         parsed, resolution, domain, split)
+                if remote_full and any(
+                        child.config.runner.kind is C.RunnerKind.PYTEST
+                        for child in children):
+                    refuse_remote_flag()
                 started = time.monotonic()
                 remote_merge_api = (remote.remote_merge
                                     if remote is not None else None)
@@ -4797,6 +4813,7 @@ def _main(raw_args: tuple, prefix: _CliPrefix, json_requested: bool) -> int:
                 "initialization-required", "project configuration is required",
             )
         if remote_full and resolution.config.runner.kind is C.RunnerKind.PYTEST:
+            refuse_remote_flag()
             remote_domain = platform.domain_paths(parsed.fixture_domain)
             platform.validate_state_outside_checkout(
                 remote_domain, _state_anchor(resolution.root))
