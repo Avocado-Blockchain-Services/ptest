@@ -35,7 +35,9 @@ def test_help_overview_is_task_oriented(tmp_path, monkeypatch, capsys):
     assert captured.err == ""
     for marker in ("Getting started", "ptest init", "ptest tests/",
                    "ptest --full", "doctor", "agents",
-                   "ptest help", "Examples"):
+                   "ptest help", "Examples",
+                   "PTEST_REMOTE=fake", "PTEST_REMOTE_FAKE", "exit 79",
+                   "never a real green"):
         assert marker in captured.out
 
 

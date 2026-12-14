@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.0
+
+- New, development only: `PTEST_REMOTE=fake ptest --full` plans the split of
+  a pytest suite into tasks, packs the source, dispatches to a fake queue
+  (`PTEST_REMOTE_FAKE` scenarios: `pass`, `fail:<i>`, `lost:<i>`, `hang:<i>`,
+  `delay:<s>`) and merges the results.
+- A simulated pass exits 79 (never 0); a simulated failure or incomplete run
+  exits 1 or 70. Every simulated outcome ends `ptest: next: report ·
+  simulated …: the code was not tested`, and none counts as a real green.
+- Nothing is recorded: no history, verified, last-green, full lease,
+  selection or `next:` marker, and no coordinator slot.
+- Refused flags (exit 2): `--workers`, `--no-setup`, `--cov`, `--result-json`,
+  `--shadow`, `--queue-timeout`.
+- No network or cloud: no real remote service is contacted.
+- Without `PTEST_REMOTE` nothing changes.
+- No guide or skill change: `ptest rules --apply` is not needed for 0.9.0.
+
 ## 0.8.1
 
 - Fix: after `ptest doctor --fix` declared the paths the last gate refused

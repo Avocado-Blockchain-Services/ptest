@@ -46,7 +46,7 @@ def test_action_enum_is_closed_and_ordered():
     assert C.NEXT_ACTIONS_WITH_COMMAND == {K.FIX_FAILURES, K.FIX_SETUP, K.RUN}
     assert C.NEXT_FIX_COMMAND == "ptest"
     assert C.NEXT_REASON_MAX_CHARS == 79
-    assert C.PTEST_VERSION == "0.8.1"
+    assert C.PTEST_VERSION == "0.9.0"
 
 
 @pytest.mark.parametrize("kwargs, error", [
