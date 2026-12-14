@@ -84,6 +84,8 @@ class RemoteOutcome:
         if self.exit_code == EXIT_NO_TESTS:
             if self.tasks or self.tasks_done or self.tests or self.failed_ids:
                 raise ValueError("the empty suite carries no tasks or tests")
+        elif self.tasks < 1:
+            raise ValueError("a dispatched outcome plans at least one task")
         elif self.status in (C.Status.PASSED, C.Status.FAILED):
             if self.tasks_done != self.tasks:
                 raise ValueError("a verdict needs every task result")

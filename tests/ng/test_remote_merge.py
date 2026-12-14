@@ -266,6 +266,12 @@ def test_empty_suite_outcome():
     dict(status=S.FAILED, exit_code=5, tasks=3),
     dict(status=S.FAILED, exit_code=5, tasks=0, tasks_done=0, tests=0,
          failed_ids=("a",)),
+    dict(status=S.PASSED, exit_code=79, tasks=0, tasks_done=0),
+    dict(status=S.FAILED, exit_code=1, tasks=0, tasks_done=0,
+         failed_ids=("x",)),
+    dict(status=S.INCOMPLETE, exit_code=70, reason="report-invalid",
+         tasks=0, tasks_done=0),
+    dict(status=S.CANCELLED, exit_code=130, tasks=0, tasks_done=0),
     dict(status="passed"), dict(exit_code=True),
 ])
 def test_outcome_rejects_disallowed(over):
