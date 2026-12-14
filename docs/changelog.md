@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.8.1
+
+- Fix: after `ptest doctor --fix` declared the paths the last gate refused
+  on, every green run still ended `next: run ptest doctor --fix` until the
+  next `ptest --full`, so agents reran a doctor that had nothing left to
+  do. Once the current config declares every path the refusal names, the
+  run ends `continue`, and the reminder line ends `declared since: the next
+  ptest --full records a baseline` instead of `fix: ptest doctor --fix`. If
+  a path is still undeclared, the next gate refuses again and the
+  suggestion returns.
+- Fix: `ptest --full` right after `ptest update` reran the whole suite. The
+  gate's compatibility identity held the path of ptest's own interpreter,
+  which is new with every update. It now binds a digest of the ptest code
+  that runs inside the test process instead, so an update keeps a green
+  gate unless that code changed. Every recorded gate reruns once more after
+  this upgrade (the identity protocol moved to v4); dependency records are
+  unaffected.
+- Tests: every Problem code an early exit can carry is checked against the
+  action its spec row names, at exits 2, 70, 75, 124 and 130 (the 0.8.0
+  test only checked "not continue"). The `run ptest doctor --fix` decision
+  is tested from a real snapshot through the real refusal and decision
+  path, no longer with a stubbed refusal.
+- No guide or skill change: `ptest rules --apply` is not needed for 0.8.1.
+
 ## 0.8.0
 
 - New: every run command ends with exactly one final line, `ptest: next:

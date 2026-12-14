@@ -1202,25 +1202,39 @@ def cleanup(report_path) -> None:
 
 # --- last gate refusal line (0.7.4 G3) ---------------------------------------
 
-def gate_refusal_line(domain, project_id, *, now=None, color=False):
-    """The line a later run prints while the project's last gate recorded
-    no baseline, or None. Reads the project's store without creating it;
-    a missing, unreadable or tampered record gives None. Never raises."""
+def gate_refusal_record(domain, project_id):
+    """The project's stored last-gate refusal, or None. Reads the store
+    without creating it; a missing, unreadable or tampered record gives
+    None. Never raises."""
     try:
         store = _open_store(domain, project_id, create=False)
         if store is None:
             return None
         try:
-            record = store.read_refusal()
+            return store.read_refusal()
         finally:
             _close_quietly(store)
+    except Exception:
+        return None
+
+
+def gate_refusal_line(domain, project_id, *, now=None, color=False,
+                      declared=None):
+    """The line a later run prints while the project's last gate recorded
+    no baseline, or None. ``declared(paths)`` says whether the current
+    config already declares the refused paths (0.8.1): the line then says
+    the next gate records a baseline instead of asking for doctor. Never
+    raises."""
+    try:
+        record = gate_refusal_record(domain, project_id)
         if record is None:
             return None
         age = max(0.0, (time.time() if now is None else now)
                   - record.recorded_at)
         return progress.format_last_gate_refusal(
             record.commit, age, list(record.paths), record.total,
-            color=color)
+            color=color,
+            declared=bool(declared is not None and declared(record.paths)))
     except Exception:
         return None
 

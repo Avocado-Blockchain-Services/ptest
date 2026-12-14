@@ -46,7 +46,7 @@ def test_action_enum_is_closed_and_ordered():
     assert C.NEXT_ACTIONS_WITH_COMMAND == {K.FIX_FAILURES, K.FIX_SETUP, K.RUN}
     assert C.NEXT_FIX_COMMAND == "ptest"
     assert C.NEXT_REASON_MAX_CHARS == 79
-    assert C.PTEST_VERSION == "0.8.0"
+    assert C.PTEST_VERSION == "0.8.1"
 
 
 @pytest.mark.parametrize("kwargs, error", [
@@ -303,13 +303,37 @@ def test_row_11_truncates_deferred_first_and_keeps_the_gate_hint():
     assert "…" in got.reason
 
 
-def test_every_reason_code_early_exit_is_never_continue():
-    # N2 at the pure level: every Problem code an early exit can carry yields
-    # an action other than continue, whatever exit code it maps to.
-    for code in sorted(C.REASON_CODES):
-        for exit_code in (2, 70, 75):
-            got = N.decide_next(I(exit_code=exit_code, problem_code=code))
-            assert got.action is not K.CONTINUE, (code, exit_code)
+#: Spec section 5 rows 1, 6 and 8 with D6 (classify by code, never by bare
+#: exit 2), written out here rather than read from the module's sets.
+_SPEC_TELL_USER = {"config-uncommitted"}
+_SPEC_REPORT = {"coordinator-corrupt", "state-unavailable", "report-conflict",
+                "selection-shadow-quarantine"}
+_SPEC_RERUN = {"protocol-mismatch", "ownership-uncertain", "post-test-stall",
+               "queue-timeout", "coordinator-unavailable", "execution-timeout",
+               "attempt-decision-timeout"}
+_EARLY_EXITS = (2, 70, 75, 124, 130)
+
+
+def _spec_action(code: str, exit_code: int):
+    if code in _SPEC_TELL_USER:
+        return K.TELL_USER
+    if code in _SPEC_REPORT:
+        return K.REPORT
+    if code in _SPEC_RERUN:
+        return K.RERUN_ONCE
+    # Row 2: any other code at exit 2 is a usage, config or path error;
+    # row 8: any other code at 70/75/124/130 could not be proven.
+    return K.FIX_COMMAND if exit_code == 2 else K.RERUN_ONCE
+
+
+@pytest.mark.parametrize("exit_code", _EARLY_EXITS)
+@pytest.mark.parametrize("code", sorted(C.REASON_CODES | _SPEC_REPORT))
+def test_every_reason_code_early_exit_decides_its_spec_row(code, exit_code):
+    # N2 at the pure level, D6/D7: the action an early exit decides follows
+    # its code, at every exit code an early exit can carry.
+    got = N.decide_next(I(exit_code=exit_code, problem_code=code))
+    assert got.action is _spec_action(code, exit_code), (code, exit_code)
+    assert got.action is not K.CONTINUE
 
 
 # --------------------------------------------------------------------------

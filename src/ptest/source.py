@@ -42,7 +42,12 @@ _IDENTITY_PROTOCOL = "ptest-source-v2"
 # baseline must fail compatibility at planning time (one full run) rather
 # than fail the post-run identity check (exit 70). Content digests are
 # unchanged, so verified-tree reuse of plain full runs survives the upgrade.
-_COMPATIBILITY_PROTOCOL = "ptest-compat-v3"
+# v4 in 0.8.1: compatibility stopped binding the path of ptest's own
+# interpreter (the versioned bundle path, new on every `ptest update`) and
+# binds the ptest code that runs inside the test process instead
+# (``_runtime_code_digest``), so an update keeps a green gate unless that
+# code changed.
+_COMPATIBILITY_PROTOCOL = "ptest-compat-v4"
 # A rebase is in progress while rebase-merge/ or rebase-apply/ exists, as
 # `git status` decides; REBASE_HEAD alone can outlive a finished rebase.
 _OPERATIONS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
@@ -110,6 +115,15 @@ def declare_tables(paths: list[str], *, complete: bool = True) -> str:
 
 def _reason(code: str, message: str, paths: tuple = ()) -> C.Reason:
     return C.Reason(code=code, message=message, paths=paths)
+
+
+def gitignored_path_declared(config: C.Config, path: str) -> bool:
+    """Whether the config accounts for a gitignored path: listed (as a
+    literal prefix) in ``ignored_inputs``, or a non-input output, declared
+    or built-in. The snapshot counts every other gitignored file as an
+    undeclared input; the ``next:`` decision reads the same rule."""
+    return (_matches(path, config.selection.ignored_inputs)
+            or _is_non_input_output(config, path))
 
 
 def _is_non_input_output(config: C.Config, path: str) -> bool:
@@ -643,6 +657,39 @@ def _conversion_paths(root: Path, scan: _Scan, paths: set[str]) -> set[str]:
     return converted
 
 
+#: Files of the ``ptest.runtime`` package that load into the test process.
+_RUNTIME_SUFFIXES = (".py", ".json", ".mjs")
+
+
+def runtime_code_digest_of(root) -> str:
+    """sha256 over the names and bytes of the runtime files under ``root``.
+
+    These are the only ptest files that run inside the project's test
+    process, so they are what a green gate depends on from ptest itself.
+    Bytecode caches are left out; any added, removed or changed file
+    changes the digest.
+    """
+    digest = hashlib.sha256()
+    for path in sorted(Path(root).iterdir(), key=lambda item: item.name):
+        if not path.is_file() or path.suffix not in _RUNTIME_SUFFIXES:
+            continue
+        data = path.read_bytes()
+        digest.update(f"{path.name}\0{len(data)}\0".encode())
+        digest.update(data)
+    return digest.hexdigest()
+
+
+_RUNTIME_DIGEST: list[str] = []
+
+
+def _runtime_code_digest() -> str:
+    """``runtime_code_digest_of`` the installed ``ptest.runtime``, once."""
+    if not _RUNTIME_DIGEST:
+        _RUNTIME_DIGEST.append(runtime_code_digest_of(
+            Path(__file__).resolve().parent / "runtime"))
+    return _RUNTIME_DIGEST[0]
+
+
 def _mac(key: bytes, value: object) -> str:
     payload = json.dumps(value, separators=(",", ":"), ensure_ascii=True).encode()
     return hmac.new(key, payload, hashlib.sha256).hexdigest()
@@ -1109,8 +1156,7 @@ def snapshot(domain: C.DomainPaths | None, config: C.Config, baseline: C.Baselin
         declared_ignored = {path for path in ignored_all
                             if _matches(path, config.selection.ignored_inputs)}
         undeclared_ignored = {path for path in ignored_all
-                            if path not in declared_ignored
-                              and not _is_non_input_output(config, path)}
+                              if not gitignored_path_declared(config, path)}
         if prefix is None:
             present, deleted = _present_tracked(root, tracked, scan)
         else:
@@ -1260,7 +1306,8 @@ def snapshot(domain: C.DomainPaths | None, config: C.Config, baseline: C.Baselin
         else:
             compatibility = _mac(key, [_IDENTITY_PROTOCOL, _COMPATIBILITY_PROTOCOL,
                 runtime_identity, external,
-                _compatibility_runner(config), repr(config.setup), repr(config.selection), sys.version, sys.executable,
+                _compatibility_runner(config), repr(config.setup), repr(config.selection), sys.version,
+                _runtime_code_digest(),
                 sys.implementation.name, sys.implementation.cache_tag, platform.system(), platform.machine()])
         scan.remaining()
         return C.InputSnapshot(digest=digest, compatibility=compatibility, head=head,

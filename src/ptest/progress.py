@@ -455,6 +455,8 @@ def baseline_refused_fix(paths: list[str], *, complete: bool = True) -> str:
             + source.declare_tables(paths, complete=complete))
 #: The short fix of the later "last gate" line.
 LAST_GATE_FIX = "fix: ptest doctor --fix"
+#: Its tail once the current config declares the refused paths (0.8.1).
+LAST_GATE_DECLARED = "declared since: the next ptest --full records a baseline"
 
 
 def ignored_inputs_reason(first: str, total: int) -> str:
@@ -495,11 +497,13 @@ def format_age(seconds: float | None) -> str:
 
 
 def format_last_gate_refusal(commit: str, age_s: float, paths: list[str],
-                             total: int, *, color: bool = False) -> str:
+                             total: int, *, color: bool = False,
+                             declared: bool = False) -> str:
     """The line later runs print while the last gate recorded no baseline."""
+    tail = LAST_GATE_DECLARED if declared else LAST_GATE_FIX
     return (f"{_prefix(color=color)} last gate at {render.terminal_text(commit[:12])} "
             f"({format_age(age_s)} ago) recorded no baseline: "
-            f"{ignored_inputs_reason(paths[0], total)} · {LAST_GATE_FIX}")
+            f"{ignored_inputs_reason(paths[0], total)} · {tail}")
 
 
 def _no_baseline_detail(result: C.RunResult) -> str:

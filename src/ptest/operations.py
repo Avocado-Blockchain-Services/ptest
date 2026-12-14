@@ -468,7 +468,8 @@ def _emit_last_gate_refusal(domain: C.DomainPaths, checkout: C.CheckoutIdentity,
         return
     try:
         line = _selection_engine().gate_refusal_line(
-            domain, checkout.project_id, color=sys.stderr.isatty())
+            domain, checkout.project_id, color=sys.stderr.isatty(),
+            declared=lambda paths: _refusal_declared(config, paths))
     except Exception:
         return
     if line is not None:
@@ -486,8 +487,24 @@ def _last_gate_refused(domain: C.DomainPaths, checkout: C.CheckoutIdentity,
     try:
         if request.setup_only or not _selection_records(config):
             return False
-        return _selection_engine().gate_refusal_line(
-            domain, checkout.project_id) is not None
+        record = _selection_engine().gate_refusal_record(
+            domain, checkout.project_id)
+        return record is not None and not _refusal_declared(
+            config, record.paths)
+    except Exception:
+        return False
+
+
+def _refusal_declared(config: C.Config, paths) -> bool:
+    """Whether the current config declares every path the last gate named
+    (0.8.1): ``doctor --fix`` (or a hand edit) already did its part, so
+    agents are told to continue, not to rerun doctor, until the next gate
+    publishes. The record names at most three paths; if an unnamed rest is
+    still undeclared, that gate refuses again and the suggestion returns.
+    False whenever it cannot tell, keeping the doctor suggestion."""
+    try:
+        return bool(paths) and all(
+            source.gitignored_path_declared(config, path) for path in paths)
     except Exception:
         return False
 
