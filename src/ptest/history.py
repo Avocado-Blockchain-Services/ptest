@@ -1544,6 +1544,49 @@ def _disabled_view(problem: C.Problem) -> C.HistoryView:
     )
 
 
+def read_baseline_file_weights(
+    domain: C.DomainPaths, checkout: C.CheckoutIdentity,
+) -> dict[str, float] | None:
+    """Summed setup+call+teardown seconds per file of the published baseline.
+
+    Keys are the checkout-relative POSIX ``TestRecord.file`` values. Strictly
+    read-only: no marker, no store set aside, never ``read_history``. Returns
+    None for a missing store or baseline, an empty inventory, or any error.
+    """
+    connection = None
+    try:
+        directory = _history_directory(domain, checkout, create=False)
+        if directory is None:
+            return None
+        path = directory / _STORE_NAME
+        if not path.exists() or path.stat().st_size == 0:
+            return None
+        connection = _open_store_read_only(path, checkout)
+        if connection is None:
+            return None
+        row = connection.execute(
+            "SELECT inventory FROM baselines WHERE singleton = 1"
+        ).fetchone()
+        if row is None:
+            return None
+        inventory = _inventory_from_dict(_decode_json(row[0]))
+        weights: dict[str, float] = {}
+        for record in inventory.tests:
+            seconds = sum(
+                value or 0.0
+                for value in (record.setup_s, record.call_s, record.teardown_s))
+            weights[record.file] = weights.get(record.file, 0.0) + seconds
+        return weights or None
+    except Exception:
+        return None
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+
 def read_history(
     domain: C.DomainPaths, checkout: C.CheckoutIdentity,
 ) -> C.HistoryView:
