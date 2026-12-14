@@ -15,7 +15,7 @@ import stat
 import sys
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Sequence
 
@@ -72,6 +72,8 @@ class ParsedArgs:
     full: bool = False
     again: bool = False
     coverage: bool = False
+    #: Set when ``--queue-timeout`` was typed (the remote fake path refuses it).
+    queue_timeout_set: bool = field(default=False, compare=False)
     json: bool = False
     reveal_command: bool = False
     dry_run: bool = False
@@ -211,6 +213,7 @@ def _parse_execution(args: Sequence[str], *, command: str | None = None) -> Pars
     verbose = False
     quiet = False
     result_path = None
+    queue_timeout_set = False
     tail: tuple[str, ...] = ()
     index = 0
     while index < len(args):
@@ -259,6 +262,7 @@ def _parse_execution(args: Sequence[str], *, command: str | None = None) -> Pars
             workers = _integer(value, lo=1, hi=64)
         elif token == "--queue-timeout":
             queue_timeout = _number(value, lo=1, hi=C.MAX_QUEUE_TIMEOUT_S)
+            queue_timeout_set = True
         elif token == "--timeout":
             if timeout is not None:
                 raise _problem("invalid-config", "option cannot be repeated")
@@ -293,6 +297,7 @@ def _parse_execution(args: Sequence[str], *, command: str | None = None) -> Pars
         timeout_s=timeout,
         no_setup=no_setup, shadow=shadow, result_path=result_path,
         changed=changed, full=full, again=again, coverage=coverage,
+        queue_timeout_set=queue_timeout_set,
         verbose=verbose, quiet=quiet,
     )
 
@@ -3288,6 +3293,12 @@ def _impact_api():
     return impact
 
 
+def _remote_api():
+    """Remote fake-queue orchestration, imported only when PTEST_REMOTE is set."""
+    from . import remote
+    return remote
+
+
 def _selection_api():
     """Dynamic-selection engine, imported lazily at the routing boundary."""
     from . import selection_engine
@@ -4584,6 +4595,18 @@ def _main(raw_args: tuple, prefix: _CliPrefix, json_requested: bool) -> int:
                 fixture=parsed.fixture_domain is not None)
         if parsed.command in _INSPECTION or parsed.command in {"help", "version"}:
             return _static_dispatch(parsed, Path.cwd())
+        remote = None
+        remote_full = False
+        remote_value = os.environ.get("PTEST_REMOTE", "")
+        if _LEDGER is not None and remote_value:
+            remote = _remote_api()
+            remote.requested(remote_value)
+            remote_full = parsed.full and not parsed.runner_argv
+            flag = remote.refused_flag(parsed) if remote_full else None
+            if flag is not None:
+                raise _problem(
+                    "invalid-config",
+                    f"{flag} is not available with PTEST_REMOTE=fake")
         resolution = config_api.resolve_config(Path.cwd())
         if (resolution.monorepo is None and resolution.config is None
                 and parsed.runner_argv and resolution.problem is not None
@@ -4650,8 +4673,29 @@ def _main(raw_args: tuple, prefix: _CliPrefix, json_requested: bool) -> int:
                         again=parsed.again, coverage=parsed.coverage)
 
                 cancelled: list[bool] = []
+                simulated_codes: list[int] = []
+                local_codes: list[int] = []
+                order_codes: list[int] = []
+
+                def run_simulated(child):
+                    # Cancelled already: start no further child.
+                    if cancelled:
+                        return remote_merge_api.EXIT_CANCELLED
+                    outcome = remote.run_project(
+                        child.config, domain, label=child.declaration,
+                        timeout_s=parsed.timeout_s, quiet=parsed.quiet)
+                    _LEDGER.entries.append(
+                        ("", remote_merge_api.decide_next(outcome)))
+                    if outcome.status is C.Status.CANCELLED:
+                        cancelled.append(True)
+                    simulated_codes.append(outcome.exit_code)
+                    order_codes.append(outcome.exit_code)
+                    return outcome.exit_code
 
                 def run_full(child):
+                    if (remote_full and child.config.runner.kind
+                            is C.RunnerKind.PYTEST):
+                        return run_simulated(child)
                     request = child_full_request()
                     result = _execute(
                         domain, child.config, request, label=child.declaration)
@@ -4671,6 +4715,8 @@ def _main(raw_args: tuple, prefix: _CliPrefix, json_requested: bool) -> int:
                         child_outcomes.append(
                             (result.exit_code, result.status,
                              result.counts))
+                    local_codes.append(result.exit_code)
+                    order_codes.append(result.exit_code)
                     return result.exit_code
                 child_outcomes: list[tuple[int, C.Status, C.Counts | None]] = []
                 skipped_children: list[str] = []
@@ -4690,8 +4736,16 @@ def _main(raw_args: tuple, prefix: _CliPrefix, json_requested: bool) -> int:
                     return _run_full_folder_monorepo(
                         parsed, resolution, domain, split)
                 started = time.monotonic()
+                remote_merge_api = (remote.remote_merge
+                                    if remote is not None else None)
                 code = monorepo.execute_full(children, run_full)
-                if not cancelled:
+                if simulated_codes:
+                    code = remote_merge_api.worst_exit(order_codes)
+                    if not cancelled:
+                        progress.emit(remote.format_total(
+                            len(simulated_codes), len(local_codes), code,
+                            time.monotonic() - started), quiet=parsed.quiet)
+                elif not cancelled:
                     _emit_monorepo_total(child_outcomes, started, code,
                                          quiet=parsed.quiet,
                                          skipped=len(skipped_children))
@@ -4742,6 +4796,16 @@ def _main(raw_args: tuple, prefix: _CliPrefix, json_requested: bool) -> int:
             raise resolution.problem or _problem(
                 "initialization-required", "project configuration is required",
             )
+        if remote_full and resolution.config.runner.kind is C.RunnerKind.PYTEST:
+            remote_domain = platform.domain_paths(parsed.fixture_domain)
+            platform.validate_state_outside_checkout(
+                remote_domain, _state_anchor(resolution.root))
+            outcome = remote.run_project(
+                resolution.config, remote_domain, label=resolution.root.name,
+                timeout_s=parsed.timeout_s, quiet=parsed.quiet)
+            _LEDGER.entries.append(
+                ("", remote.remote_merge.decide_next(outcome)))
+            return outcome.exit_code
         if parsed.full and parsed.runner_argv:
             # `ptest --full <folder>` runs every test under those
             # folders: not the integrated gate (no already-verified
