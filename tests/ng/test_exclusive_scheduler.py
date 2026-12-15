@@ -3,8 +3,10 @@
 persea-check starts every step with ``start_new_session=True``. Under an
 ``exclusive`` lease (the reserved ``ptest:exclusive`` resource) such a live
 descendant outside the guard's process group is not an escape while the
-lease is RUNNING/CANCELLING. Every other lease, and every state from
-DRAINING onward, keeps the escape rule exactly (N1, A4).
+command runs (RUNNING/CANCELLING, or UNCERTAIN in setup so a transient
+doubt heals), provided this pass found it under a live, unchanged guard.
+A dead guard, a step reparented out of the tree, every other lease, and
+every state from DRAINING onward keep the escape rule exactly (N1, A4).
 
 These tests use real processes: a session-leader guard, its child in the
 guard's group, and a grandchild the child starts in a new session. All of
@@ -19,6 +21,7 @@ import subprocess
 import sys
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -31,63 +34,80 @@ from support import PipeBarrier
 
 _WATCHDOG_S = 30.0
 
-# guard -> child (guard's group) -> grandchild (own session, blocks on release)
-_TREE = r'''
+# guard -> child (guard's group) -> grandchild (own session, blocks on release).
+# In "detach" mode the child exits on a byte from the detach pipe without
+# reaping, so the setsid grandchild is reparented out of the guard's tree;
+# the guard reaps the child, signals ready again, then blocks on release.
+_TREE = r"""
 import os, subprocess, sys
-role, release, ready = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+role, mode = sys.argv[1], sys.argv[2]
+release, ready, detach = (int(fd) for fd in sys.argv[3:6])
 if role == "grandchild":
     os.write(ready, b"\0")
     os.read(release, 1)
     sys.exit(0)
 following = {"guard": "child", "child": "grandchild"}[role]
 proc = subprocess.Popen(
-    [sys.executable, __file__, following, str(release), str(ready)],
-    pass_fds=(release, ready), start_new_session=(following == "grandchild"))
-sys.exit(proc.wait())
-'''
+    [sys.executable, __file__, following, *sys.argv[2:]],
+    pass_fds=(release, ready, detach), start_new_session=(following == "grandchild"))
+if role == "child" and mode == "detach":
+    os.read(detach, 1)
+    os._exit(0)
+code = proc.wait()
+if role == "guard" and mode == "detach":
+    os.write(ready, b"\0")
+    os.read(release, 1)
+sys.exit(code)
+"""
 
 
 @contextmanager
-def _setsid_tree(tmp_path: Path):
-    """Yield the live guard identity once its setsid grandchild is running."""
+def _setsid_tree(tmp_path: Path, mode: str = "plain"):
+    """Yield the live tree once its setsid grandchild is running.
+
+    Yields a namespace: ``identity`` (the guard's ProcessIdentity), ``guard``
+    (its Popen), ``ready`` and ``detach`` barriers, and ``grandchild``.
+    """
     script = tmp_path / "tree.py"
     script.write_text(_TREE)
-    release, ready = PipeBarrier(), PipeBarrier()
+    release, ready, detach = PipeBarrier(), PipeBarrier(), PipeBarrier()
+    fds = (release._read, ready._write, detach._read)
     guard = subprocess.Popen(
-        [sys.executable, str(script), "guard", str(release._read), str(ready._write)],
-        pass_fds=(release._read, ready._write), start_new_session=True)
-    descendants: list[int] = []
+        [sys.executable, str(script), "guard", mode, *map(str, fds)],
+        pass_fds=fds, start_new_session=True)
+    # psutil.Process.kill() re-checks create_time before signalling, so a
+    # descendant reaped and recycled meanwhile is never signalled.
+    descendants: list[psutil.Process] = []
     try:
         assert ready.wait(_WATCHDOG_S), "setsid grandchild never started"
-        descendants = [p.pid for p in psutil.Process(guard.pid).children(recursive=True)]
+        descendants = psutil.Process(guard.pid).children(recursive=True)
         identity = platform.process_identity(guard.pid)
         assert identity is not None and identity.pgid == guard.pid
-        groups = [platform.process_identity(pid).pgid for pid in descendants]
+        others = [proc for proc in descendants
+                  if platform.process_identity(proc.pid).pgid != identity.pgid]
         # One descendant stays in the guard's group, one left it via setsid.
-        assert sorted(pgid == identity.pgid for pgid in groups) == [False, True]
-        yield identity
+        assert len(descendants) == 2 and len(others) == 1
+        yield SimpleNamespace(identity=identity, guard=guard, ready=ready,
+                              detach=detach, grandchild=others[0])
     finally:
-        # Releasing the grandchild unwinds the tree: each level reaps the next.
+        # Releasing the grandchild (and a detached guard) unwinds the tree:
+        # each level reaps the next.
+        release.signal()
         release.signal()
         try:
             guard.wait(timeout=_WATCHDOG_S)
         except subprocess.TimeoutExpired:
+            # guard is our unreaped child: its pid and group id cannot be reused.
             with _ignore_gone():
                 os.killpg(guard.pid, signal.SIGKILL)
             guard.wait()
-        for pid in descendants:
-            with _ignore_gone():
-                os.kill(pid, signal.SIGKILL)
-        release.close()
-        ready.close()
-
-
-@contextmanager
-def _ignore_gone():
-    try:
-        yield
-    except ProcessLookupError:
-        pass
+        for proc in descendants:
+            try:
+                proc.kill()
+            except psutil.NoSuchProcess:
+                pass
+        for barrier in (release, ready, detach):
+            barrier.close()
 
 
 def _request(case, domain, label: str, *, locks: tuple = ()) -> C.AdmissionRequest:
@@ -124,7 +144,8 @@ def _persisted_reconcile(case, domain, label: str) -> None:
 
 def test_exclusive_lease_with_setsid_descendant_stays_running(case, tmp_path):
     domain = case.domain()
-    with _setsid_tree(tmp_path) as guard:
+    with _setsid_tree(tmp_path) as tree:
+        guard = tree.identity
         ticket, grant = _registered(case, domain, guard, (C.EXCLUSIVE_RESOURCE,))
         _persisted_reconcile(case, domain, "queued")
         assert _row(domain, grant.run_id) == ("RUNNING", None)
@@ -136,7 +157,8 @@ def test_exclusive_lease_with_setsid_descendant_stays_running(case, tmp_path):
 
 def test_ordinary_lease_with_setsid_descendant_is_uncertain(case, tmp_path):
     domain = case.domain()
-    with _setsid_tree(tmp_path) as guard:
+    with _setsid_tree(tmp_path) as tree:
+        guard = tree.identity
         _, grant = _registered(case, domain, guard, ("db",))
         _persisted_reconcile(case, domain, "queued")
         assert _row(domain, grant.run_id) == ("UNCERTAIN", "unsupported-detached-descendant")
@@ -144,7 +166,8 @@ def test_ordinary_lease_with_setsid_descendant_is_uncertain(case, tmp_path):
 
 def test_exclusive_lease_after_draining_keeps_escape_rule(case, tmp_path, monkeypatch):
     domain = case.domain()
-    with _setsid_tree(tmp_path) as guard:
+    with _setsid_tree(tmp_path) as tree:
+        guard = tree.identity
         _, grant = _registered(case, domain, guard, (C.EXCLUSIVE_RESOURCE,))
         _persisted_reconcile(case, domain, "first")
         with monkeypatch.context() as as_guard:
@@ -183,7 +206,8 @@ def _transient_doubt(domain, run_id: str) -> None:
 def test_exclusive_lease_heals_after_transient_doubt_with_live_setsid_step(
         case, tmp_path, monkeypatch):
     domain = case.domain()
-    with _setsid_tree(tmp_path) as guard:
+    with _setsid_tree(tmp_path) as tree:
+        guard = tree.identity
         _, grant = _registered(case, domain, guard, (C.EXCLUSIVE_RESOURCE,))
         _transient_doubt(domain, grant.run_id)
         _persisted_reconcile(case, domain, "queued")
@@ -197,8 +221,39 @@ def test_exclusive_lease_heals_after_transient_doubt_with_live_setsid_step(
 def test_ordinary_lease_after_transient_doubt_with_setsid_step_is_uncertain(
         case, tmp_path):
     domain = case.domain()
-    with _setsid_tree(tmp_path) as guard:
+    with _setsid_tree(tmp_path) as tree:
+        guard = tree.identity
         _, grant = _registered(case, domain, guard, ("db",))
         _transient_doubt(domain, grant.run_id)
         _persisted_reconcile(case, domain, "queued")
+        assert _row(domain, grant.run_id) == ("UNCERTAIN", "unsupported-detached-descendant")
+
+
+def test_exclusive_lease_with_killed_guard_keeps_escape_rule(case, tmp_path):
+    domain = case.domain()
+    with _setsid_tree(tmp_path) as tree:
+        _, grant = _registered(case, domain, tree.identity, (C.EXCLUSIVE_RESOURCE,))
+        _persisted_reconcile(case, domain, "first")
+        assert _row(domain, grant.run_id) == ("RUNNING", None)
+        # Only the guard dies; its child keeps the group alive and the
+        # recorded setsid step lives on.
+        tree.guard.kill()
+        tree.guard.wait()
+        _persisted_reconcile(case, domain, "second")
+        assert _row(domain, grant.run_id) == ("UNCERTAIN", "unsupported-detached-descendant")
+
+
+def test_exclusive_lease_with_reparented_setsid_step_keeps_escape_rule(case, tmp_path):
+    domain = case.domain()
+    with _setsid_tree(tmp_path, mode="detach") as tree:
+        _, grant = _registered(case, domain, tree.identity, (C.EXCLUSIVE_RESOURCE,))
+        _persisted_reconcile(case, domain, "first")
+        assert _row(domain, grant.run_id) == ("RUNNING", None)
+        # Double fork: the child exits unreaped-for, the setsid step is
+        # reparented out of the live guard's tree.
+        tree.detach.signal()
+        assert tree.ready.wait(_WATCHDOG_S), "guard never reaped the detaching child"
+        under_guard = {proc.pid for proc in psutil.Process(tree.identity.pid).children(recursive=True)}
+        assert tree.grandchild.is_running() and tree.grandchild.pid not in under_guard
+        _persisted_reconcile(case, domain, "second")
         assert _row(domain, grant.run_id) == ("UNCERTAIN", "unsupported-detached-descendant")

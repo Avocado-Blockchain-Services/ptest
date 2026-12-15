@@ -1102,9 +1102,11 @@ def _descendant_observations(row: dict, recorded: list[dict]) -> tuple[list[dict
                 old = observations.get(child.pid)
                 if old is not None and old["birth"] == identity.birth and old["uid"] != identity.uid:
                     uncertain()
+                # in_walk marks a pid found under the live guard on THIS pass
+                # (carried-forward records lack it); it is never persisted.
                 observations[child.pid] = dict(run_id=row["run_id"], pid=identity.pid,
                                               birth=identity.birth, uid=identity.uid,
-                                              pgid=identity.pgid, uncertain=0)
+                                              pgid=identity.pgid, uncertain=0, in_walk=True)
                 pending.append(child.pid)
         current, gone = _observe_process(guard.pid)
         if not gone and not _same_identity(current, row, "guard"):
@@ -1140,10 +1142,14 @@ def _observation_cause(row: dict, observations: list[dict], *,
     changed guard can never be re-observed, so it stays a verdict — only a
     clean pass under a live, unchanged guard may clear stale doubt.
 
-    ``allow_other_group`` drops only the guard-group test: a live descendant
-    of the same uid in another process group is then not an escape. The
-    caller grants it to a running exclusive lease alone; a uid change and
-    every doubt rule above still apply.
+    ``allow_other_group`` relaxes only the guard-group test, and only for a
+    descendant this pass's walk found under the live guard (``in_walk``): a
+    same-uid descendant in another process group that is still in the
+    guard's ancestry is then not an escape. A carried-forward record that
+    was reparented away, a uid change and every doubt rule above keep their
+    verdicts. The caller grants it to an exclusive lease whose command is
+    running (RUNNING/CANCELLING, or UNCERTAIN in setup) under a live,
+    unchanged guard.
     """
     found_transient = False
     for item in observations:
@@ -1161,7 +1167,8 @@ def _observation_cause(row: dict, observations: list[dict], *,
             continue
         if identity.uid != item["uid"]:
             return "escape"
-        if not allow_other_group and identity.pgid != row["guard_pgid"]:
+        if identity.pgid != row["guard_pgid"] and not (
+                allow_other_group and item.get("in_walk")):
             return "escape"
     return "transient" if found_transient else None
 
@@ -1269,16 +1276,21 @@ def _recovery_view(conn: sqlite3.Connection, row: dict, now: float, *, persist: 
         return row
     observations = _observations(conn, row, persist=persist)
     # An exclusive lease holds the whole machine, so while its command runs a
-    # descendant that left the guard's group (persea-check starts every step
-    # with start_new_session=True) cannot overrun anyone's slots: not an
-    # escape. UNCERTAIN in phase setup is only reachable from RUNNING; it is
-    # included so a transient doubt can heal below instead of turning the live
-    # step into a sticky escape. From DRAINING onward, and for every other
-    # lease, the guard-group rule applies unchanged (spec section 4, A4, N1).
+    # descendant that left the guard's group but is still in the guard's
+    # ancestry (persea-check starts every step with start_new_session=True)
+    # cannot overrun anyone's slots: not an escape. UNCERTAIN in phase setup
+    # is only reachable from RUNNING; it is included so a transient doubt can
+    # heal below instead of turning the live step into a sticky escape. The
+    # guard must be alive and unchanged after the walk: a dead or reused
+    # guard proves nothing about ancestry. From DRAINING onward, and for
+    # every other lease, the guard-group rule applies unchanged (spec
+    # section 4, A4, N1).
     command_running = (row["state"] in ("RUNNING", "CANCELLING")
                        or (row["state"] == "UNCERTAIN" and row["phase"] == "setup"))
-    allow_other_group = (command_running
-                         and EXCLUSIVE_RESOURCE in _row_resources(conn, row["run_id"]))
+    allow_other_group = False
+    if command_running and EXCLUSIVE_RESOURCE in _row_resources(conn, row["run_id"]):
+        guard, _ = _observe_process(row["guard_pid"])
+        allow_other_group = _same_identity(guard, row, "guard")
     cause = _observation_cause(row, observations, allow_other_group=allow_other_group)
     if cause == "escape":
         return _uncertain(row, "observed descendants are escaped or indeterminate",
