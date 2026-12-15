@@ -168,3 +168,37 @@ def test_admission_request_accepts_reserved_resource(case):
     domain = case.domain()
     request = _request(case, domain, "exclusive", locks=(C.EXCLUSIVE_RESOURCE,))
     assert request.locks == ("ptest:exclusive",)
+
+
+def _transient_doubt(domain, run_id: str) -> None:
+    """Record what one persisted transient pass leaves: healable doubt in setup."""
+    with sqlite3.connect(domain.ledger) as conn:
+        conn.execute(
+            "UPDATE jobs SET state='UNCERTAIN', reason_code='ownership-uncertain',"
+            " reason_message='descendant observation was incomplete'"
+            " WHERE run_id=? AND state='RUNNING' AND phase='setup'", (run_id,))
+    assert _row(domain, run_id) == ("UNCERTAIN", "ownership-uncertain")
+
+
+def test_exclusive_lease_heals_after_transient_doubt_with_live_setsid_step(
+        case, tmp_path, monkeypatch):
+    domain = case.domain()
+    with _setsid_tree(tmp_path) as guard:
+        _, grant = _registered(case, domain, guard, (C.EXCLUSIVE_RESOURCE,))
+        _transient_doubt(domain, grant.run_id)
+        _persisted_reconcile(case, domain, "queued")
+        assert _row(domain, grant.run_id) == ("RUNNING", None)
+        with monkeypatch.context() as as_guard:
+            as_guard.setattr(os, "getpid", lambda: guard.pid)
+            assert scheduler.mark_draining(domain, grant, guard) is True
+        assert _row(domain, grant.run_id) == ("DRAINING", None)
+
+
+def test_ordinary_lease_after_transient_doubt_with_setsid_step_is_uncertain(
+        case, tmp_path):
+    domain = case.domain()
+    with _setsid_tree(tmp_path) as guard:
+        _, grant = _registered(case, domain, guard, ("db",))
+        _transient_doubt(domain, grant.run_id)
+        _persisted_reconcile(case, domain, "queued")
+        assert _row(domain, grant.run_id) == ("UNCERTAIN", "unsupported-detached-descendant")

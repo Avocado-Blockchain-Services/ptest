@@ -1271,9 +1271,13 @@ def _recovery_view(conn: sqlite3.Connection, row: dict, now: float, *, persist: 
     # An exclusive lease holds the whole machine, so while its command runs a
     # descendant that left the guard's group (persea-check starts every step
     # with start_new_session=True) cannot overrun anyone's slots: not an
-    # escape. From DRAINING onward, and for every other lease, the guard-group
-    # rule applies unchanged (spec section 4, A4, N1).
-    allow_other_group = (row["state"] in ("RUNNING", "CANCELLING")
+    # escape. UNCERTAIN in phase setup is only reachable from RUNNING; it is
+    # included so a transient doubt can heal below instead of turning the live
+    # step into a sticky escape. From DRAINING onward, and for every other
+    # lease, the guard-group rule applies unchanged (spec section 4, A4, N1).
+    command_running = (row["state"] in ("RUNNING", "CANCELLING")
+                       or (row["state"] == "UNCERTAIN" and row["phase"] == "setup"))
+    allow_other_group = (command_running
                          and EXCLUSIVE_RESOURCE in _row_resources(conn, row["run_id"]))
     cause = _observation_cause(row, observations, allow_other_group=allow_other_group)
     if cause == "escape":
