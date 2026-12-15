@@ -33,6 +33,7 @@ Inspect and review:
   ptest uninstall                 # remove what ptest set up (see ptest help uninstall)
   ptest update                    # install the latest release (see ptest help update)
   ptest release <run_id>          # free a stuck run's slots (see ptest help release)
+  ptest exclusive -- <command>      # run a command holding the whole machine (see ptest help exclusive)
 
 Local state:
   PTEST_STATE_DIR=/absolute/path  # config, coordination, history, review cache
@@ -45,7 +46,7 @@ Machine output:
   --json on init/register/where/status/history/plan/doctor/update; guide is text-only.
 
 Discover commands:
-  ptest help <topic>              # init register where status history plan doctor guide rules run agents uninstall update release
+  ptest help <topic>              # init register where status history plan doctor guide rules run agents uninstall update release exclusive
   ptest <inspection-command> --help  # e.g. ptest doctor --help
   ptest --help | -h               # this overview
 
@@ -490,6 +491,22 @@ lock is held.
 Prints exactly what it released. Exit 0 released or already finished,
 1 refused, 2 bad command or unknown run id."""
 
+_EXCLUSIVE = """ptest exclusive: run one command while it holds the whole machine.
+
+Syntax:
+  ptest exclusive [--queue-timeout S] [--timeout S] [-q] [-v] -- <command> [args...]
+
+Queues first-come-first-served for every slot, so nothing else managed by
+ptest runs beside the command. The command is the literal argv after `--`:
+no shell, no expansion, no ptest options. Run it inside a git checkout.
+Its output streams live and unchanged; ptest adds only the waiting line and
+errors, and records no run. Exit code is the command's own (128 + signal
+number if a signal killed it); ptest's own failures print one `ptest:` line
+first (2 bad command, 75 queue timeout). A ptest run or another exclusive
+started inside it is refused at once. Ctrl-C or SIGTERM cancels while queued
+(130/143) or reaches the command's process group while it runs.
+For non-interactive commands only: it has no controlling terminal."""
+
 _TOPIC_TEXTS = {
     "init": _INIT,
     "register": _REGISTER,
@@ -505,6 +522,7 @@ _TOPIC_TEXTS = {
     "uninstall": _UNINSTALL,
     "update": _UPDATE,
     "release": _RELEASE,
+    "exclusive": _EXCLUSIVE,
 }
 
 TOPICS = tuple(_TOPIC_TEXTS)

@@ -22,6 +22,7 @@ from typing import Sequence
 from . import agent_assessment, agent_providers, agent_rules, config as config_api
 from . import contracts as C
 from . import doctor, doctor_fix, executability, files, help as help_api, history
+from . import exclusive as exclusive_api
 from . import init_render, init_smoke, lastgreen, next_action
 from . import operations, platform, progress, recommendations, scheduler
 from . import uninstall as uninstall_api
@@ -35,9 +36,10 @@ from .runners import adapter_for
 
 _INSPECTION = frozenset({
     "init", "register", "where", "status", "history", "plan",
-    "doctor", "guide", "rules", "uninstall", "update", "release",
+    "doctor", "guide", "rules", "uninstall", "update", "release", "exclusive",
 })
-_UPDATE_CHECK_EXEMPT = frozenset({"help", "version", "update", "uninstall", "release"})
+_UPDATE_CHECK_EXEMPT = frozenset({"help", "version", "update", "uninstall", "release",
+                                  "exclusive"})
 _EXECUTION_VALUE = frozenset({
     "--base", "--workers", "--queue-timeout", "--timeout", "--result-json",
 })
@@ -95,6 +97,7 @@ class ParsedArgs:
     update_version: str | None = None
     release_run_id: str | None = None
     release_force: bool = False
+    exclusive_argv: tuple[str, ...] = ()
     children: tuple = ()
     agents: tuple[str, ...] = ()
     agents_explicit: bool = False
@@ -624,6 +627,61 @@ def _parse_inspection(command: str, args: Sequence[str]) -> ParsedArgs:
                 "with `ptest status --json`)")
         return ParsedArgs(command=command, release_run_id=run_id,
                           release_force=force)
+    if command == "exclusive":
+        if "--" not in args:
+            if not args and os.path.lexists("exclusive"):
+                raise _problem(
+                    "invalid-config",
+                    "exclusive is both a ptest command and a path here: run "
+                    "`ptest ./exclusive` for its tests, or `ptest exclusive "
+                    "-- <command>` to run a command holding the machine")
+            raise _problem(
+                "invalid-config",
+                "exclusive needs `--` and a command: ptest exclusive -- "
+                "<command> [args...]")
+        split = args.index("--")
+        command_argv = tuple(args[split + 1:])
+        if not command_argv:
+            raise _problem(
+                "invalid-config",
+                "exclusive needs a command after `--`: ptest exclusive -- "
+                "<command> [args...]")
+        queue_timeout = C.DEFAULT_QUEUE_TIMEOUT_S
+        timeout = None
+        verbose = quiet = False
+        seen: set[str] = set()
+        index = 0
+        options = args[:split]
+        while index < len(options):
+            token = options[index]
+            if token in seen:
+                raise _problem("invalid-config", "option cannot be repeated")
+            if token in ("-q", "--quiet"):
+                seen.update(("-q", "--quiet"))
+                quiet = True
+                index += 1
+            elif token in ("-v", "--verbose"):
+                seen.update(("-v", "--verbose"))
+                verbose = True
+                index += 1
+            elif token in ("--queue-timeout", "--timeout"):
+                value, index = _value(options, index, token)
+                seen.add(token)
+                if token == "--timeout":
+                    timeout = _number(value, lo=1, hi=C.MAX_COMPOUND_TIMEOUT_S)
+                else:
+                    queue_timeout = _number(value, lo=1,
+                                            hi=C.MAX_QUEUE_TIMEOUT_S)
+            else:
+                raise _problem("invalid-config", "unknown inspection option")
+        try:
+            C._check_argv_tokens("exclusive.argv", command_argv,
+                                 allow_empty=False)
+        except ValueError as error:
+            raise _problem("invalid-config", str(error)) from None
+        return ParsedArgs(command=command, exclusive_argv=command_argv,
+                          queue_timeout_s=queue_timeout, timeout_s=timeout,
+                          quiet=quiet, verbose=verbose)
     if command in {"where", "status", "plan"}:
         allowed = {"--json", "--reveal-command"} if command == "where" else {"--json"}
         base = None
@@ -891,7 +949,10 @@ def _parse_args(args: tuple[str, ...], prefix: _CliPrefix) -> ParsedArgs:
     remaining = args[prefix.remainder_index:]
     if prefix.command is not None:
         rest = remaining[1:]
-        if "--help" in rest or "-h" in rest:
+        # After `--`, exclusive's tokens are the command's own, never ours.
+        own = (rest[:rest.index("--")] if prefix.command == "exclusive"
+               and "--" in rest else rest)
+        if "--help" in own or "-h" in own:
             # A help flag on a recognized inspection command never runs that
             # command. The flag must stand alone; mixed help+action arguments
             # are rejected instead of silently showing help or executing.
@@ -1129,7 +1190,10 @@ def _emit_error(problem: C.Problem, *, kind: str, json_output: bool,
         suffix = ""
         if kind == "run" and progress.claim_hint():
             suffix = f" · {progress.HINT}"
-        print(render.terminal_text(problem) + suffix, file=sys.stderr)
+        # An exclusive run's caller tells ptest's failures from the command's
+        # own output by this prefix (the command's stderr is inherited).
+        lead = "ptest: " if kind == "exclusive" else ""
+        print(lead + render.terminal_text(problem) + suffix, file=sys.stderr)
     if problem.code in {"review-timeout", "execution-timeout"}:
         return 124
     if problem.code in {"review-cancelled", "cancelled"}:
@@ -2751,6 +2815,20 @@ def _run_release(parsed: ParsedArgs) -> int:
                            domain=domain)
 
 
+def _run_exclusive(parsed: ParsedArgs, cwd: Path) -> int:
+    domain: C.DomainPaths | None = None
+    try:
+        domain = platform.domain_paths(parsed.fixture_domain)
+        return exclusive_api.run_exclusive(
+            domain, parsed.exclusive_argv, cwd,
+            queue_timeout_s=parsed.queue_timeout_s,
+            timeout_s=parsed.timeout_s,
+            quiet=parsed.quiet, verbose=parsed.verbose)
+    except C.Problem as problem:
+        return _emit_error(problem, kind="exclusive", json_output=False,
+                           domain=domain)
+
+
 def _static_dispatch(parsed: ParsedArgs, cwd: Path) -> int:
     command = parsed.command
     if command == "help":
@@ -2833,6 +2911,8 @@ def _static_dispatch(parsed: ParsedArgs, cwd: Path) -> int:
         return _run_update(parsed)
     if command == "release":
         return _run_release(parsed)
+    if command == "exclusive":
+        return _run_exclusive(parsed, cwd)
     if command == "init":
         try:
             if not parsed.from_main:
@@ -4891,7 +4971,8 @@ def _inspection_json_requested(args: Sequence[str], prefix: _CliPrefix) -> bool:
 
     Guide is text-only. Execution tails never give --json ptest semantics.
     """
-    return (prefix.command is not None and prefix.command not in {"guide", "release"}
+    return (prefix.command is not None and prefix.command not in {"guide", "release",
+                                                         "exclusive"}
             and "--json" in args[prefix.remainder_index + 1:])
 
 
