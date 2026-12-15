@@ -150,8 +150,16 @@ def _run_admitted(domain: C.DomainPaths, ticket: C.Ticket, grant: C.Grant,
     if not operations._handoff_valid(frames, continued or cancelled):
         # A missing notification is not proof of no registration: the
         # scheduler CAS alone decides whether the grant can be revoked.
-        if not frames.registered and not _revoke(domain, ticket, owner):
-            return _failed(_problem(*_UNCONFIRMED))
+        if not frames.registered:
+            if not _revoke(domain, ticket, owner):
+                return _failed(_problem(*_UNCONFIRMED))
+            if (signals.number is not None and frames.cancel_sent
+                    and frames.invalid is None and not frames.phase
+                    and frames.facts is None):
+                # The guard took the caller's cancel before it registered:
+                # the revoke proves nothing ran under the grant, so this is
+                # the caller's own signal, as for a failed launch above.
+                return 128 + signals.number
         return _failed(_problem("protocol-mismatch",
                                 "guard handoff was incomplete"))
     failed, reason = operations._attempt_failure(

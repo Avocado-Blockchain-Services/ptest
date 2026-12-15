@@ -61,7 +61,7 @@ def test_killed_command_maps_to_128_plus_signal(case):
     assert _live(domain) == []
 
 
-def _observed_run(domain, repo, tmp_path, on_ready):
+def _observed_run(domain, repo, tmp_path, on_ready, *, timeout_s=None):
     """Run a command that reports ready, then blocks until released.
 
     ``run_exclusive`` stays on the main thread. A helper thread waits for
@@ -106,7 +106,8 @@ def _observed_run(domain, repo, tmp_path, on_ready):
         observer.start()
         code = _run(domain, ("sh", "-c",
                              'printf ready > "$1"; read line < "$2"',
-                             "sh", str(ready), str(release)), repo)
+                             "sh", str(ready), str(release)), repo,
+                    timeout_s=timeout_s)
     finally:
         os.write(stop_write, b"x")
         observer.join(_EVENT_S)
@@ -147,7 +148,9 @@ def test_hangup_while_running_stops_the_command(case, tmp_path):
         os.kill(os.getpid(), signal.SIGHUP)
         return False  # the command is never released: the signal ends it
 
-    code, _ = _observed_run(domain, repo, tmp_path, hang_up)
+    # A bounded deadline: if SIGHUP stopped reaching the command, the run
+    # ends at it (70) instead of blocking for the 86400 s guard maximum.
+    code, _ = _observed_run(domain, repo, tmp_path, hang_up, timeout_s=30)
     assert code == 128 + signal.SIGTERM
     assert signal.getsignal(signal.SIGHUP) == previous
     assert _live(domain) == []
