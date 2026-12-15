@@ -222,7 +222,7 @@ def test_nested_invocation_refused(case):
         _reap(procs)
     text = err.decode("utf-8", "replace")
     # The inner ptest refuses at once; the outer passes its code through.
-    assert code == 70, text
+    assert code == 2, text
     assert "ptest: nested-invocation: " in text, text
     assert len([ln for ln in text.splitlines() if ln.startswith("ptest: ")]) \
         == 1, text
