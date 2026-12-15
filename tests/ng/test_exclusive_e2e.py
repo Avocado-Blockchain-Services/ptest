@@ -18,6 +18,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -53,6 +54,8 @@ def _spawn(domain, repo: Path, *argv: str, options: tuple = ("--timeout",
 def _reap(procs: list) -> None:
     """Kill and reap every group the test started (handles are unreaped)."""
     for proc in procs:
+        if proc.returncode is not None:
+            continue  # already reaped: its pid/pgid may be recycled
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
@@ -194,6 +197,7 @@ def test_persea_check_pattern_setsid_child(case, tmp_path):
         assert [lease["state"] for lease in data["active"]] == ["RUNNING"], data
         assert len(data["active"]) == 1
         assert data["active"][0]["slots"] == 2
+        assert data["active"][0]["ownership"] != "uncertain", data
         assert first.poll() is None and second.poll() is None
         release.release()
         first_code, _, first_err = _finish(first)
@@ -229,10 +233,12 @@ def test_nested_invocation_refused(case):
 
 
 _ARGV_SCRIPT = (
-    "import sys\n"
+    "import os, sys\n"
     "data = b'\\0'.join(a.encode('utf-8', 'surrogateescape') "
-    "for a in sys.argv[2:])\n"
+    "for a in sys.argv[3:])\n"
     "open(sys.argv[1], 'wb').write(data)\n"
+    "sys.stdout.write('ready'); sys.stdout.flush()\n"
+    "open(sys.argv[2]).readline()\n"
 )
 
 
@@ -245,38 +251,61 @@ def test_hostile_argv_not_echoed(case, tmp_path):
     written = work / "argv.bin"
     script = work / "dump.py"
     script.write_text(_ARGV_SCRIPT, encoding="utf-8")
-    hostile = (";rm -rf ~", f"$(touch {marker})", "a\nb", "\x1b[31m",
-               "x" * 10240)
+    # Every hostile string carries a unique token, so a byte scan cannot
+    # match unrelated bytes by chance.
+    token = uuid.uuid4().hex
+    hostile = (f";rm -rf ~ {token}", f"$(touch {marker}) {token}",
+               f"a\nb-{token}", f"\x1b[31m{token}", "x" * 10240 + token)
+    release = _Fifo(tmp_path / "release.fifo")
     procs = []
     try:
         proc = _spawn(domain, repo, sys.executable, str(script), str(written),
-                      *hostile)
+                      str(release.path), *hostile)
         procs.append(proc)
-        code, out, err = _finish(proc)
+        _read_exactly(proc.stdout.fileno(), b"ready")
+        # While the command runs: status and every file ptest wrote.
         status = subprocess.run(
             [sys.executable, "-m", "ptest", "--fixture-domain",
              str(domain.root), "status", "--json"], cwd=str(repo),
             env=_child_env(), capture_output=True, timeout=_EVENT_S,
             check=False)
+        assert status.returncode == 0, status.stderr
+        doc = json.loads(status.stdout)["data"]
+        assert len(doc["active"]) == 1, doc
+        assert doc["active"][0]["state"] == "RUNNING"
+        during = _scan(Path(domain.root), repo)
+        assert any(name.startswith("leases") for name in during), sorted(during)
+        release.release()
+        code, out, err = _finish(proc)
+        after = _scan(Path(domain.root), repo)
     finally:
+        release.release()
         _reap(procs)
+        release.close()
     assert code == 0, err
     assert written.read_bytes() == "\0".join(hostile).encode("utf-8")
     assert not marker.exists()
-    needles = [h.encode("utf-8") for h in hostile[:4]] + [b"x" * 100]
+    needles = [h.encode("utf-8") for h in hostile] + [token.encode()]
     haystacks = {"stderr": err, "stdout": out, "status": status.stdout,
                  "status-err": status.stderr}
-    # Everything ptest wrote under the domain: ledger, journals, sidecars.
-    root = Path(domain.root)
+    for label, found in (("during", during), ("after", after)):
+        assert "coordinator.sqlite3" in found
+        for name, blob in found.items():
+            haystacks[f"{label}:{name}"] = blob
+    for name, blob in haystacks.items():
+        for needle in needles:
+            assert needle not in blob, (name, needle[:20])
+
+
+def _scan(root: Path, repo: Path) -> dict:
+    """Bytes of every regular file ptest keeps under the domain."""
+    found = {}
     for path in sorted(root.rglob("*")):
         if repo in path.parents or path == repo:
             continue
         if path.is_file() and not path.is_symlink():
-            haystacks[str(path.relative_to(root))] = path.read_bytes()
-    assert "coordinator.sqlite3" in haystacks
-    for name, blob in haystacks.items():
-        for needle in needles:
-            assert needle not in blob, (name, needle[:20])
+            found[str(path.relative_to(root))] = path.read_bytes()
+    return found
 
 
 def test_status_during_and_after(case, tmp_path):
