@@ -18,8 +18,8 @@
   is no longer treated as an escape; once the command exits the usual
   leftover rules apply.
 - Cancelling an exclusive command also stops its descendants that left its
-  process group: the guard signals them as it signals the group (SIGTERM,
-  then SIGKILL after the grace), so a cancelled gate frees the machine
+  process group: the guard sends them the signal it sends the group (the
+  caller's SIGINT or SIGTERM, then SIGKILL after the grace), so a cancelled gate frees the machine
   instead of leaving its steps running. Ordinary runs cancel as before. The
   guard manifest gains `exclusive` (sent only when true); guard protocol
   version stays 2.
