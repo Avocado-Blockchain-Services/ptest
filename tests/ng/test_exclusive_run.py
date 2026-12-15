@@ -4,12 +4,14 @@ Every test drives the real scheduler and the real guard in a fixture domain.
 ``run_exclusive`` installs signal handlers, so it always runs on the main
 thread; a test that must look inside a live run synchronizes with the
 command through FIFOs (the guard closes inherited descriptors, so a
-``PipeBarrier`` cannot reach the command) from one helper thread.
+``PipeBarrier`` cannot reach the command) from one helper thread that a
+stop pipe always ends.
 """
 from __future__ import annotations
 
 import os
 import secrets
+import select
 import signal
 import threading
 import time
@@ -64,22 +66,30 @@ def _observed_run(domain, repo, tmp_path, on_ready):
 
     ``run_exclusive`` stays on the main thread. A helper thread waits for
     the command's ``ready``, calls ``on_ready()`` and, when that returns
-    True, releases the command. Returns (exit code, what on_ready returned
-    or raised).
+    True, releases the command. Returns (exit code, what on_ready returned).
+
+    No open and no wait here can block forever: the test holds ``ready``
+    open read-only non-blocking and ``release`` read-write, so neither side
+    of either FIFO waits for a peer; the helper waits on ``ready`` or a stop
+    pipe that ``finally`` always writes.
     """
     ready = tmp_path / "ready.fifo"
     release = tmp_path / "release.fifo"
     os.mkfifo(ready)
     os.mkfifo(release)
+    fds: list[int] = []
+    ready_fd = os.open(ready, os.O_RDONLY | os.O_NONBLOCK)
+    fds.append(ready_fd)
+    release_fd = os.open(release, os.O_RDWR)
+    fds.append(release_fd)
+    stop_read, stop_write = os.pipe()
+    fds += [stop_read, stop_write]
     seen: list = []
 
     def observe() -> None:
-        # Blocks until the command opens its end; EOF without data means the
-        # test unblocked us after the run ended without ever starting.
-        with open(ready, "rb") as stream:
-            started = stream.read()
-        if not started:
-            return
+        woken, _, _ = select.select([ready_fd, stop_read], [], [])
+        if ready_fd not in woken or not os.read(ready_fd, 64):
+            return  # stopped, or the command closed ready without a word
         let_go = True
         try:
             outcome = on_ready()
@@ -89,28 +99,18 @@ def _observed_run(domain, repo, tmp_path, on_ready):
             seen.append(exc)
         finally:
             if let_go:
-                with open(release, "wb") as stream:
-                    stream.write(b"go\n")
+                os.write(release_fd, b"go\n")
 
     observer = threading.Thread(target=observe, daemon=True)
-    observer.start()
     try:
+        observer.start()
         code = _run(domain, ("sh", "-c",
                              'printf ready > "$1"; read line < "$2"',
                              "sh", str(ready), str(release)), repo)
     finally:
-        # The run is over. An observer still blocked on a FIFO the command
-        # never opened gets the missing peer: an EOF on ``ready``, or a
-        # reader for its ``release`` write. Held until the observer ends.
-        peers = []
-        if observer.is_alive():
-            for path, flags in ((ready, os.O_WRONLY), (release, os.O_RDONLY)):
-                try:
-                    peers.append(os.open(path, flags | os.O_NONBLOCK))
-                except OSError:
-                    pass
+        os.write(stop_write, b"x")
         observer.join(_EVENT_S)
-        for fd in peers:
+        for fd in fds:
             os.close(fd)
     assert not observer.is_alive()
     assert len(seen) == 1, seen
@@ -279,4 +279,42 @@ def test_queued_signal_cancels_and_returns_128_plus_signum(
     assert code == 128 + int(signum)
     rows = {lease.run_id: lease for lease in scheduler.reconcile(domain)}
     assert rows[sent[0]].state is C.LeaseState.CANCELLED
+    assert _live(domain) == []
+
+
+@pytest.mark.parametrize("signum", [None, signal.SIGTERM])
+def test_unconfirmed_cancel_after_launch_failure_says_so(
+        case, monkeypatch, capsys, signum):
+    # The guard never launched and the grant could not be revoked: ptest
+    # failed, so it prints its one line and its code even when a signal is
+    # pending, never a silent 128 + signum.
+    domain = case.domain(slots=2)
+    repo = _repo(domain)
+    real_cancel = scheduler.cancel_pending
+    pending: list = []
+
+    def launch_fails(*_args, **_kwargs):
+        if signum is not None:
+            os.kill(os.getpid(), signum)
+        raise C.Problem(code="state-unavailable", message="launch failed",
+                        phase="execution")
+
+    def cancel_unconfirmed(domain_, ticket, owner):
+        pending.append((ticket, owner))
+        raise C.Problem(code="coordinator-unavailable",
+                        message="ledger unavailable", phase="execution")
+
+    monkeypatch.setattr(operations, "_run_guard", launch_fails)
+    monkeypatch.setattr(scheduler, "cancel_pending", cancel_unconfirmed)
+    try:
+        code = _run(domain, ("true",), repo)
+    finally:
+        for ticket, owner in pending:
+            real_cancel(domain, ticket, owner)
+    assert len(pending) == 1
+    assert code == 70
+    lines = [line for line in capsys.readouterr().err.splitlines()
+             if line.startswith("ptest: ")]
+    assert lines == [
+        "ptest: ownership-uncertain: pending grant remains unconfirmed"]
     assert _live(domain) == []

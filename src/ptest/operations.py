@@ -1881,6 +1881,64 @@ def _cancel_result(run_id: str, checkout: C.CheckoutIdentity,
                    signal_number=signal_number, queue_s=queue_s)
 
 
+def _attempt_facts(frames: _Frames) -> tuple[int | None, C.Problem | None]:
+    """The execution attempt's raw exit code and guard problem, if reported."""
+    if frames.facts is None:
+        return None, None
+    problem = frames.facts["problem"]
+    return (frames.facts["raw_exit_code"],
+            None if problem is None else C.Problem(**problem))
+
+
+def _command_handoffs(frames: _Frames) -> tuple[bool, bool]:
+    """The (continued, cancelled) handoffs of a one-attempt command guard.
+
+    Continued: the attempt was released, entered execution and reported
+    its facts. Cancelled: a cancel reached the guard after attempt-ready,
+    before the attempt started. Callers with setup or a launch gate add
+    their own handoffs before ``_handoff_valid``.
+    """
+    continued = (frames.ready is not None and frames.decision_sent
+                 and frames.phase and frames.facts is not None)
+    cancelled = (frames.cancel_sent and frames.ready is not None
+                 and not frames.phase and frames.facts is None)
+    return continued, cancelled
+
+
+def _handoff_valid(frames: _Frames, handoff: bool) -> bool:
+    """A complete, authenticated guard protocol around a known handoff."""
+    return (frames.invalid is None and frames.registered and handoff
+            and frames.draining and frames.eof)
+
+
+def _attempt_failure(raw: int | None, raw_guard: int,
+                     guard_problem: C.Problem | None,
+                     signal_number: int | None, *,
+                     stopped_at_gate: bool = False,
+                     stall_dumps_printed: int = 0,
+                     ) -> tuple[bool, C.Reason | None]:
+    """Whether the guard's attempt facts make the run incomplete, and why.
+
+    A missing executable is incomplete only when the runner nevertheless
+    reported an exit; any other guard problem, a missing exit (unless the
+    launch gate stopped the attempt) or an abnormal guard exit without a
+    cancellation is incomplete. Returns (incomplete, reason or None).
+    """
+    if guard_problem is not None:
+        if guard_problem.code == "missing-executable":
+            return raw is not None, _reason(
+                "missing-executable", "runner could not be launched")
+        message = guard_problem.message
+        if guard_problem.code == "post-test-stall":
+            message = _stall_reason_message(message, stall_dumps_printed)
+        return True, _reason(guard_problem.code, message)
+    if ((raw is None and not stopped_at_gate)
+            or (raw_guard != 0 and signal_number is None)):
+        return True, _reason(
+            "state-unavailable", "guard execution did not complete normally")
+    return False, None
+
+
 def _outcome(raw: int | None, cancellation: int | None,
              guard_problem: C.Problem | None, incomplete: bool
              ) -> tuple[C.Status, int, str, int | None]:
@@ -4335,9 +4393,7 @@ def _execute(domain: C.DomainPaths, config: C.Config,
             frames.setup_facts is not None
             and (setup_raw != 0 or setup_problem is not None)
         )
-        raw = None if frames.facts is None else frames.facts["raw_exit_code"]
-        guard_problem = (None if frames.facts is None or frames.facts["problem"] is None
-                         else C.Problem(**frames.facts["problem"]))
+        raw, guard_problem = _attempt_facts(frames)
         stall_dumps_printed = 0
         if (signals.number is None and guard_problem is not None
                 and guard_problem.code in ("post-test-stall", "execution-timeout")
@@ -4351,24 +4407,17 @@ def _execute(domain: C.DomainPaths, config: C.Config,
             except Exception:
                 stall_dumps_printed = 0
         stopped_at_gate = frames.decision_reason is not None
-        continued_handoff = (
-            frames.ready is not None and frames.decision_sent
-            and frames.phase and frames.facts is not None)
+        continued_handoff, cancelled_handoff = _command_handoffs(frames)
         stopped_handoff = (
             stopped_at_gate and frames.ready is not None
             and frames.decision_sent and not frames.phase
             and frames.facts is None)
-        cancelled_handoff = (
-            frames.cancel_sent and frames.ready is not None
-            and not frames.phase and frames.facts is None)
         setup_handoff = (
             setup_failed and frames.setup_phase and frames.setup_facts is not None
             and not frames.phase and frames.draining and frames.eof)
-        protocol_valid = (
-            frames.invalid is None and frames.registered
-            and (continued_handoff or stopped_handoff or cancelled_handoff
-                 or setup_handoff)
-            and frames.draining and frames.eof)
+        protocol_valid = _handoff_valid(
+            frames, continued_handoff or stopped_handoff or cancelled_handoff
+            or setup_handoff)
         # Section F: the run label comes from the bridge-owned attempt
         # report consumed below, never from the static prediction above.
         reasons: tuple = ()
@@ -4399,20 +4448,14 @@ def _execute(domain: C.DomainPaths, config: C.Config,
                 incomplete = True
             raw = setup_raw
             guard_problem = setup_problem
-        elif guard_problem is not None:
-            if guard_problem.code == "missing-executable":
-                incomplete = incomplete or raw is not None
-                reasons += (_reason("missing-executable", "runner could not be launched"),)
-            else:
-                incomplete = True
-                message = guard_problem.message
-                if guard_problem.code == "post-test-stall":
-                    message = _stall_reason_message(message, stall_dumps_printed)
-                reasons += (_reason(guard_problem.code, message),)
-        elif ((raw is None and not stopped_at_gate)
-              or (raw_guard != 0 and signals.number is None)):
-            incomplete = True
-            reasons += (_reason("state-unavailable", "guard execution did not complete normally"),)
+        else:
+            failed, reason = _attempt_failure(
+                raw, raw_guard, guard_problem, signals.number,
+                stopped_at_gate=stopped_at_gate,
+                stall_dumps_printed=stall_dumps_printed)
+            if reason is not None:
+                incomplete = incomplete or failed
+                reasons += (reason,)
         status, final_code, origin, signal_number = _outcome(
             raw, signals.number, guard_problem, incomplete)
         if completed_stop and not incomplete:

@@ -51,6 +51,26 @@ def _failed(problem: C.Problem) -> int:
     return _INCOMPLETE
 
 
+# What ptest's line says instead of the run wording: exclusive never reads
+# .ptest.toml (the guard's timeout text points there) and runs a command,
+# not a runner.
+_WORDING = {
+    "missing-executable": "the command could not be launched",
+    "execution-timeout": "the command ran past its {limit_s:.0f}s execution deadline",
+}
+_UNCONFIRMED = ("ownership-uncertain", "pending grant remains unconfirmed")
+
+
+def _revoke(domain: C.DomainPaths, ticket: C.Ticket,
+            owner: C.ProcessIdentity) -> bool:
+    """Cancel a grant no guard registered; False if that is unconfirmed."""
+    try:
+        scheduler.cancel_pending(domain, ticket, owner)
+    except C.Problem:
+        return False
+    return True
+
+
 def _no_gate() -> C.Reason | None:
     # Nothing to revalidate at launch: the attempt always continues.
     return None
@@ -112,10 +132,8 @@ def _run_admitted(domain: C.DomainPaths, ticket: C.Ticket, grant: C.Grant,
     except (C.Problem, OSError):
         # A launch failure before registration is still cancellable; once
         # registered, the live lease stays for scheduler recovery.
-        try:
-            scheduler.cancel_pending(domain, ticket, owner)
-        except C.Problem:
-            pass
+        if not _revoke(domain, ticket, owner):
+            return _failed(_problem(*_UNCONFIRMED))
         if signals.number is not None:
             return 128 + signals.number
         return _failed(_problem("state-unavailable",
@@ -125,58 +143,31 @@ def _run_admitted(domain: C.DomainPaths, ticket: C.Ticket, grant: C.Grant,
         operations._COMPOUND_TIMEOUT_SOURCE.reset(source)
         operations._STALL_TIMEOUT_S.reset(stall)
 
-    # The handoff rules of a run's command attempt (operations._execute),
-    # without setup, gate stops or reports, which an exclusive run never has.
-    raw = None if frames.facts is None else frames.facts["raw_exit_code"]
-    guard_problem = (None if frames.facts is None
-                     or frames.facts["problem"] is None
-                     else C.Problem(**frames.facts["problem"]))
-    continued = (frames.ready is not None and frames.decision_sent
-                 and frames.phase and frames.facts is not None)
-    cancelled_before_start = (frames.cancel_sent and frames.ready is not None
-                              and not frames.phase and frames.facts is None)
-    protocol_valid = (frames.invalid is None and frames.registered
-                      and (continued or cancelled_before_start)
-                      and frames.draining and frames.eof)
-    if not protocol_valid:
-        if not frames.registered:
-            # A missing notification is not proof of no registration: the
-            # scheduler CAS alone decides whether the grant can be revoked.
-            try:
-                scheduler.cancel_pending(domain, ticket, owner)
-            except C.Problem:
-                pass
+    # The run's own handoff and attempt rules (shared with operations._execute);
+    # an exclusive run has no setup, launch gate or report to add to them.
+    raw, guard_problem = operations._attempt_facts(frames)
+    continued, cancelled = operations._command_handoffs(frames)
+    if not operations._handoff_valid(frames, continued or cancelled):
+        # A missing notification is not proof of no registration: the
+        # scheduler CAS alone decides whether the grant can be revoked.
+        if not frames.registered and not _revoke(domain, ticket, owner):
+            return _failed(_problem(*_UNCONFIRMED))
         return _failed(_problem("protocol-mismatch",
                                 "guard handoff was incomplete"))
-
-    failure: C.Problem | None = None
-    if cancelled_before_start:
-        incomplete = True
-    elif guard_problem is not None:
-        incomplete = (guard_problem.code != "missing-executable"
-                      or raw is not None)
-        if guard_problem.code == "missing-executable" and not incomplete:
-            failure = _problem("missing-executable",
-                               "the command could not be launched")
-        elif guard_problem.code == "execution-timeout":
-            # The guard's text points at .ptest.toml, which exclusive never
-            # reads: name the deadline this command actually had.
-            failure = _problem("execution-timeout",
-                               f"the command ran past its {limit_s:.0f}s "
-                               "execution deadline")
-        else:
-            failure = guard_problem
-    elif raw is None or (raw_guard != 0 and signals.number is None):
-        incomplete = True
-        failure = _problem("state-unavailable",
-                           "guard execution did not complete normally")
-    else:
-        incomplete = False
+    failed, reason = operations._attempt_failure(
+        raw, raw_guard, guard_problem, signals.number)
+    incomplete = cancelled or failed
     status, code, _, _ = operations._outcome(
         raw, signals.number, guard_problem, incomplete)
-    if incomplete and not cancelled_before_start:
-        # ptest's own failure keeps ptest's code, never the command's.
-        code = _INCOMPLETE
+    failure: C.Problem | None = None
+    if not cancelled and reason is not None:
+        # A cancel before the command started is the caller's own signal
+        # (128 + signum, no line); everything else here is ptest's failure.
+        if incomplete:
+            code = _INCOMPLETE
+        wording = _WORDING.get(reason.code)
+        failure = _problem(reason.code, reason.message if wording is None
+                           else wording.format(limit_s=limit_s))
 
     try:
         proof = operations._finalize_with_retry(
