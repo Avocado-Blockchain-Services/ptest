@@ -3133,6 +3133,10 @@ class LaunchManifest:
     compound_timeout_source: str | None = None
     stall_timeout_s: float | None = None
     attempt_decision_timeout_s: float = DEFAULT_ATTEMPT_DECISION_TIMEOUT_S
+    # True only for ``ptest exclusive``: a cancel then also stops the
+    # command's descendants outside the guard's process group. Encoded only
+    # when True, so every other manifest stays byte-identical.
+    exclusive: bool = False
 
     def __post_init__(self) -> None:
         if (not _is_int(self.protocol)
@@ -3177,6 +3181,7 @@ class LaunchManifest:
             "manifest.attempt_decision_timeout_s",
             self.attempt_decision_timeout_s,
             lo=1.0, hi=MAX_ATTEMPT_DECISION_TIMEOUT_S))
+        _check_bool("manifest.exclusive", self.exclusive)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -5021,7 +5026,7 @@ def _manifest_object(manifest: LaunchManifest) -> dict:
         "compound_timeout_source": manifest.compound_timeout_source,
         "stall_timeout_s": manifest.stall_timeout_s,
         "attempt_decision_timeout_s": manifest.attempt_decision_timeout_s,
-    }
+    } | ({"exclusive": True} if manifest.exclusive else {})
 
 
 def encode_launch_manifest(manifest: LaunchManifest) -> bytes:
@@ -5170,7 +5175,8 @@ def decode_launch_manifest(data: bytes | bytearray) -> LaunchManifest:
         if key not in ("protocol", "domain", "grant", "setup", "attempts",
                        "attempt_ids", "setup_timeout_s", "attempt_timeout_s",
                        "compound_timeout_s", "compound_timeout_source",
-                       "stall_timeout_s", "attempt_decision_timeout_s"):
+                       "stall_timeout_s", "attempt_decision_timeout_s",
+                       "exclusive"):
             raise _invalid("protocol-mismatch",
                            "manifest carries an unknown field")
     _check_nesting(obj, MANIFEST_MAX_NESTING)
@@ -5191,6 +5197,7 @@ def decode_launch_manifest(data: bytes | bytearray) -> LaunchManifest:
             stall_timeout_s=obj.get("stall_timeout_s"),
             attempt_decision_timeout_s=obj.get(
                 "attempt_decision_timeout_s", DEFAULT_ATTEMPT_DECISION_TIMEOUT_S),
+            exclusive=obj.get("exclusive", False),
         )
     except (KeyError, TypeError, ValueError):
         raise _invalid("protocol-mismatch",

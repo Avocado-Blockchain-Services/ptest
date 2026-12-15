@@ -1288,7 +1288,10 @@ def _recovery_view(conn: sqlite3.Connection, row: dict, now: float, *, persist: 
     command_running = (row["state"] in ("RUNNING", "CANCELLING")
                        or (row["state"] == "UNCERTAIN" and row["phase"] == "setup"))
     allow_other_group = False
-    if command_running and EXCLUSIVE_RESOURCE in _row_resources(conn, row["run_id"]):
+    # Both marks of an exclusive lease: the row's flag and the reserved
+    # resource (AdmissionRequest alone does not refuse the ``ptest:`` prefix).
+    if (command_running and row["exclusive"]
+            and EXCLUSIVE_RESOURCE in _row_resources(conn, row["run_id"])):
         guard, _ = _observe_process(row["guard_pid"])
         allow_other_group = _same_identity(guard, row, "guard")
     cause = _observation_cause(row, observations, allow_other_group=allow_other_group)

@@ -88,8 +88,12 @@ def run_exclusive(domain: C.DomainPaths, argv: tuple[str, ...], cwd: Path, *,
         raise _problem("ownership-uncertain",
                        "caller identity cannot be verified")
     signals = operations._Signals()
+    # Under nohup SIGHUP arrives ignored: keep it so (the command inherits
+    # the ignored disposition too), never turn a hangup into a cancel.
     previous = {signum: signal.signal(signum, signals.handler)
-                for signum in _SIGNALS}
+                for signum in _SIGNALS
+                if not (signum == signal.SIGHUP
+                        and signal.getsignal(signum) == signal.SIG_IGN)}
     try:
         admission = C.AdmissionRequest(
             run_id=secrets.token_hex(16), checkout=checkout, owner=owner,
@@ -127,6 +131,7 @@ def _run_admitted(domain: C.DomainPaths, ticket: C.Ticket, grant: C.Grant,
     source = operations._COMPOUND_TIMEOUT_SOURCE.set(
         "cli" if timeout_s else "default")
     stall = operations._STALL_TIMEOUT_S.set(None)
+    marked = operations._EXCLUSIVE.set(True)
     try:
         raw_guard, frames, _ = operations._run_guard(
             domain, grant, prepared, signals, _no_gate)
@@ -143,6 +148,7 @@ def _run_admitted(domain: C.DomainPaths, ticket: C.Ticket, grant: C.Grant,
         operations._COMPOUND_TIMEOUT_S.reset(limit)
         operations._COMPOUND_TIMEOUT_SOURCE.reset(source)
         operations._STALL_TIMEOUT_S.reset(stall)
+        operations._EXCLUSIVE.reset(marked)
 
     # The run's own handoff and attempt rules (shared with operations._execute);
     # an exclusive run has no setup, launch gate or report to add to them.
@@ -181,20 +187,25 @@ def _run_admitted(domain: C.DomainPaths, ticket: C.Ticket, grant: C.Grant,
         failure = _problem(reason.code, reason.message if wording is None
                            else wording.format(limit_s=limit_s))
 
+    def unfinalized(message: str) -> int:
+        # One line: an earlier failure (say the execution deadline) keeps
+        # its code and wording, with the finalization doubt appended.
+        if failure is None:
+            return _failed(_problem("ownership-uncertain", message))
+        return _failed(_problem(failure.code, f"{failure.message}; {message}"))
+
     try:
         proof = operations._finalize_with_retry(
             lambda: scheduler.begin_finalization(domain, grant))
     except (C.Problem, OSError):
-        return _failed(_problem("ownership-uncertain",
-                                "guard quiescence could not be confirmed"))
+        return unfinalized("guard quiescence could not be confirmed")
     try:
         operations._finalize_with_retry(
             lambda: scheduler.finish(domain, grant, proof, C.Finalization(
                 outcome_id=None, status=status, exit_code=code,
                 source_valid=False, committed=True)))
     except (C.Problem, OSError):
-        return _failed(_problem("ownership-uncertain",
-                                "lease finalization could not be confirmed"))
+        return unfinalized("lease finalization could not be confirmed")
     if failure is not None:
         print("ptest: " + render.terminal_text(failure), file=sys.stderr)
     return code

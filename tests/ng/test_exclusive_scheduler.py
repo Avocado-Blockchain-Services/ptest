@@ -112,7 +112,13 @@ def _setsid_tree(tmp_path: Path, mode: str = "plain"):
             barrier.close()
 
 
-def _request(case, domain, label: str, *, locks: tuple = ()) -> C.AdmissionRequest:
+def _request(case, domain, label: str, *, locks: tuple = (),
+             exclusive: bool | None = None) -> C.AdmissionRequest:
+    # An exclusive lease is what ``ptest exclusive`` asks for: the whole
+    # machine and the reserved resource. Pass exclusive=False to model a
+    # request that carries the resource alone.
+    if exclusive is None:
+        exclusive = C.EXCLUSIVE_RESOURCE in locks
     identity = platform.process_identity(os.getpid())
     assert identity is not None
     checkout = C.CheckoutIdentity(
@@ -122,7 +128,8 @@ def _request(case, domain, label: str, *, locks: tuple = ()) -> C.AdmissionReque
     )
     return C.AdmissionRequest(
         run_id=(label.encode().hex() + "a" * 32)[:32], checkout=checkout,
-        owner=identity, slots=1, exclusive=False, locks=locks, fixture=domain.fixture)
+        owner=identity, slots=1, exclusive=exclusive, locks=locks,
+        fixture=domain.fixture)
 
 
 def _row(domain, run_id: str) -> tuple:
@@ -131,8 +138,10 @@ def _row(domain, run_id: str) -> tuple:
             "SELECT state, reason_code FROM jobs WHERE run_id=?", (run_id,)).fetchone()
 
 
-def _registered(case, domain, guard: C.ProcessIdentity, locks: tuple):
-    ticket = enqueue(domain, _request(case, domain, "lease", locks=locks))
+def _registered(case, domain, guard: C.ProcessIdentity, locks: tuple, *,
+                exclusive: bool | None = None):
+    ticket = enqueue(domain, _request(case, domain, "lease", locks=locks,
+                                      exclusive=exclusive))
     grant = poll(domain, ticket).grant
     assert grant is not None
     assert register_guard(domain, grant, guard)
@@ -162,6 +171,18 @@ def test_ordinary_lease_with_setsid_descendant_is_uncertain(case, tmp_path):
     with _setsid_tree(tmp_path) as tree:
         guard = tree.identity
         _, grant = _registered(case, domain, guard, ("db",))
+        _persisted_reconcile(case, domain, "queued")
+        assert _row(domain, grant.run_id) == ("UNCERTAIN", "unsupported-detached-descendant")
+
+
+def test_reserved_resource_without_exclusive_flag_is_uncertain(case, tmp_path):
+    # AdmissionRequest does not refuse the ``ptest:`` prefix, so the
+    # allowance also requires the row's exclusive flag (defence in depth).
+    domain = case.domain()
+    with _setsid_tree(tmp_path) as tree:
+        guard = tree.identity
+        _, grant = _registered(case, domain, guard, (C.EXCLUSIVE_RESOURCE,),
+                               exclusive=False)
         _persisted_reconcile(case, domain, "queued")
         assert _row(domain, grant.run_id) == ("UNCERTAIN", "unsupported-detached-descendant")
 

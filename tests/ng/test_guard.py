@@ -920,6 +920,32 @@ def test_observed_escape_retains_charge_and_unrelated_sentinel_survives(harness)
     assert h.row()["reason_code"] == "unsupported-detached-descendant"
 
 
+@pytest.mark.parametrize("exclusive", [False, True])
+def test_cancel_stops_other_group_descendants_only_for_exclusive(
+        harness, exclusive):
+    # The same workload under both manifests: a child that left the guard's
+    # group and keeps the default SIGTERM disposition. An ordinary run's
+    # cancel signals the guard's group alone (N1: the escape stays the
+    # scheduler's verdict); an exclusive command's cancel also stops it.
+    h = harness()
+    h.workload("escaped_plain", later=False)
+    h.manifest = replace(h.manifest, exclusive=exclusive)
+    h.start()
+    owned = h.running(count=2)
+    child = next(info for _, info in owned if info["mode"] == "plain")
+    assert child["pgid"] != h.process.pid
+    handle = next(proc for proc in h.owned if proc.pid == child["pid"])
+    h.control.sendall(_cancel(h.manifest))
+    # The guard's exit is the scheduler's verdict on the escape (whether a
+    # pass recorded the child before it was reparented), not asserted here.
+    h.finish(timeout=_CANCEL_WATCHDOG_S)
+    if exclusive:
+        assert _no_live_process(child["pid"])
+    else:
+        assert handle.is_running()
+        assert handle.status() != psutil.STATUS_ZOMBIE
+
+
 def test_private_fds_literal_argv_env_and_stdio(harness):
     h = harness()
     prepared = h.workload("fdcheck", later=False)

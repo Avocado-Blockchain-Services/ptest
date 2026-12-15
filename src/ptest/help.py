@@ -33,7 +33,7 @@ Inspect and review:
   ptest uninstall                 # remove what ptest set up (see ptest help uninstall)
   ptest update                    # install the latest release (see ptest help update)
   ptest release <run_id>          # free a stuck run's slots (see ptest help release)
-  ptest exclusive -- <command>      # run a command holding the whole machine (see ptest help exclusive)
+  ptest exclusive -- <command>    # run a command holding the whole machine (see ptest help exclusive)
 
 Local state:
   PTEST_STATE_DIR=/absolute/path  # config, coordination, history, review cache
@@ -503,8 +503,11 @@ Its output streams live and unchanged; ptest adds only the waiting line and
 errors, and records no run. Exit code is the command's own (128 + signal
 number if a signal killed it); ptest's own failures print one `ptest:` line
 first (2 bad command, 75 queue timeout). A ptest run or another exclusive
-started inside it is refused at once. Ctrl-C or SIGTERM cancels while queued
-(130/143) or reaches the command's process group while it runs.
+started inside it is refused at once. Ctrl-C, SIGTERM or SIGHUP cancels
+while queued (130/143/129). While it runs, the signal reaches the command's
+process group (SIGHUP as SIGTERM) and the descendants that left it (a step
+started in its own session); what outlives the grace is killed. Under nohup
+SIGHUP stays ignored.
 For non-interactive commands only: it has no controlling terminal."""
 
 _TOPIC_TEXTS = {

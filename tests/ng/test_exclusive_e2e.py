@@ -8,13 +8,17 @@ word. The spawn, FIFO and reap helpers (shared with the queue tests) live in
 from __future__ import annotations
 
 import json
+import os
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import time
 import uuid
 from pathlib import Path
 
+import psutil
 import pytest
 
 from exclusive_cli import EVENT_S as _EVENT_S
@@ -245,3 +249,166 @@ def test_status_during_and_after(case, tmp_path):
     assert lease["ownership"] != "uncertain"
     after = _status(domain, repo)
     assert after["active"] == [] and after["queued"] == []
+
+
+# persea-check's shape: the command (the step runner) starts each step with
+# start_new_session=True and blocks on it; the step starts a worker in its
+# own session and both block on the release FIFO. The step prints
+# "<step pid> <worker pid>" once the worker exists. "trap" survives SIGTERM
+# and keeps waiting for its step (persea-check's SIGINT join with
+# --jobs > 1), then dies of the signal; "die" keeps the default disposition
+# and dies without cleanup, orphaning the step's session (persea-check on
+# SIGTERM).
+_STEPS = (
+    "import os, signal, subprocess, sys\n"
+    "role, fifo = sys.argv[1], sys.argv[2]\n"
+    "if role in ('trap', 'die'):\n"
+    "    if role == 'trap':\n"
+    "        signal.signal(signal.SIGTERM, lambda *_: None)\n"
+    "    step = subprocess.Popen([sys.executable, __file__, 'step', fifo],\n"
+    "                            start_new_session=True)\n"
+    "    step.wait()\n"
+    "    signal.signal(signal.SIGTERM, signal.SIG_DFL)\n"
+    "    os.kill(os.getpid(), signal.SIGTERM)\n"
+    "    sys.exit(1)\n"
+    "if role == 'step':\n"
+    "    worker = subprocess.Popen([sys.executable, __file__, 'worker', fifo])\n"
+    "    os.write(1, f'{os.getpid()} {worker.pid}\\n'.encode())\n"
+    "open(fifo).readline()\n"
+)
+
+
+def _read_line(fd: int) -> bytes:
+    """One line from a pipe within a bound (the step's pid report)."""
+    got = b""
+    deadline = time.monotonic() + _EVENT_S
+    while not got.endswith(b"\n"):
+        left = deadline - time.monotonic()
+        ready, _, _ = select.select([fd], [], [], max(left, 0))
+        assert ready, f"timed out waiting for a line, got {got!r}"
+        chunk = os.read(fd, 1)
+        assert chunk, f"stream closed early, got {got!r}"
+        got += chunk
+    return got
+
+
+def _dead(proc: psutil.Process) -> bool:
+    """Gone, recycled (is_running re-checks create time) or a zombie."""
+    try:
+        return (not proc.is_running()
+                or proc.status() == psutil.STATUS_ZOMBIE)
+    except psutil.NoSuchProcess:
+        return True
+
+
+@pytest.mark.parametrize("runner", ["trap", "die"])
+def test_cancel_stops_session_leaving_steps(case, tmp_path, runner):
+    """SIGTERM to ``ptest exclusive`` also stops the command's steps that
+    left its process group, so the lease is freed and the next exclusive
+    command is granted without ``ptest release``."""
+    domain = case.domain(slots=2)
+    repo = _repo(domain)
+    script = tmp_path / "steps.py"
+    script.write_text(_STEPS, encoding="utf-8")
+    release = _Fifo(tmp_path / "release.fifo")
+    procs = []
+    session: list[psutil.Process] = []
+    try:
+        first = _spawn(domain, repo, sys.executable, str(script), runner,
+                       str(release.path))
+        procs.append(first)
+        line = _read_line(first.stdout.fileno())
+        # Both block on the FIFO, so both are alive while these handles are
+        # taken: each pins its process's create time.
+        session = [psutil.Process(int(pid)) for pid in line.split()]
+        step = session[0]
+        assert os.getsid(step.pid) == step.pid != os.getsid(first.pid)
+        first.send_signal(signal.SIGTERM)
+        code = first.wait(timeout=_EVENT_S)
+        # Checked before reading stderr: a surviving step keeps the
+        # inherited pipes open, so EOF would never come.
+        survivors = [proc.pid for proc in session if not _dead(proc)]
+        assert (code, survivors) == (128 + signal.SIGTERM, [])
+        _, err = first.communicate(timeout=_EVENT_S)
+        assert err == b"", err
+        data = _status(domain, repo)
+        assert data["active"] == [] and data["queued"] == [], data
+        second = _spawn(domain, repo, "true")
+        procs.append(second)
+        second_code, _, second_err = _finish(second)
+        assert second_code == 0, second_err
+    finally:
+        for proc in session:
+            try:
+                if proc.is_running():
+                    proc.kill()
+            except psutil.NoSuchProcess:
+                pass
+        release.release()
+        _reap(procs)
+        release.close()
+
+
+# Runs the real CLI with one finalization call broken (N6): "begin" makes
+# scheduler.begin_finalization raise, "finish" scheduler.finish. "timeout"
+# also reports the attempt as past its execution deadline, without waiting
+# for one, so the line's precedence can be checked.
+_BROKEN_FINALIZATION = (
+    "import sys\n"
+    "from ptest import cli, contracts as C, operations, scheduler\n"
+    "call, timeout = sys.argv[1], sys.argv[2] == 'timeout'\n"
+    "def broken(*_args, **_kwargs):\n"
+    "    raise OSError('injected finalization failure')\n"
+    "setattr(scheduler, {'begin': 'begin_finalization',\n"
+    "                    'finish': 'finish'}[call], broken)\n"
+    "if timeout:\n"
+    "    facts = operations._attempt_facts\n"
+    "    def timed_out(frames):\n"
+    "        return facts(frames)[0], C.Problem(\n"
+    "            code='execution-timeout', message='injected',\n"
+    "            phase='execution')\n"
+    "    operations._attempt_facts = timed_out\n"
+    "sys.argv = ['ptest', *sys.argv[3:]]\n"
+    "raise SystemExit(cli.main())\n"
+)
+
+
+@pytest.mark.parametrize("call, message", [
+    ("begin", "guard quiescence could not be confirmed"),
+    ("finish", "lease finalization could not be confirmed"),
+])
+@pytest.mark.parametrize("timeout", [False, True])
+def test_finalization_failure_fails_once_and_lease_recovers(
+        case, tmp_path, call, message, timeout):
+    domain = case.domain(slots=2)
+    repo = _repo(domain)
+    wrapper = tmp_path / "broken.py"
+    wrapper.write_text(_BROKEN_FINALIZATION, encoding="utf-8")
+    procs = []
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, str(wrapper), call,
+             "timeout" if timeout else "plain", "--fixture-domain",
+             str(domain.root), "exclusive", "--timeout", "90", "--", "true"],
+            cwd=str(repo), env=_child_env(), stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, start_new_session=True)
+        procs.append(proc)
+        code, out, err = _finish(proc)
+        # The owner has exited: the next exclusive command is granted
+        # without `ptest release`.
+        after = _status(domain, repo)
+        second = _spawn(domain, repo, "true")
+        procs.append(second)
+        second_code, _, second_err = _finish(second)
+    finally:
+        _reap(procs)
+    text = err.decode("utf-8", "replace")
+    assert code == 70, text
+    assert out == b""
+    lines = text.splitlines()
+    expected = ("ptest: execution-timeout: the command ran past its 90s "
+                f"execution deadline; {message}" if timeout
+                else f"ptest: ownership-uncertain: {message}")
+    assert lines == [expected], text
+    assert after["active"] == [] and after["queued"] == [], after
+    assert second_code == 0, second_err

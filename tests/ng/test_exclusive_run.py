@@ -157,6 +157,26 @@ def test_hangup_while_running_stops_the_command(case, tmp_path):
     assert _live(domain) == []
 
 
+def test_hangup_ignored_under_nohup_keeps_running(case, tmp_path):
+    # nohup leaves SIGHUP ignored: ptest keeps that disposition, so a
+    # hangup neither cancels the run nor reaches the command.
+    domain = case.domain(slots=2)
+    repo = _repo(domain)
+    previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        def hang_up() -> bool:
+            assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+            os.kill(os.getpid(), signal.SIGHUP)
+            return True  # released: the command ends on its own
+
+        code, _ = _observed_run(domain, repo, tmp_path, hang_up, timeout_s=30)
+        assert code == 0
+        assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, previous)
+    assert _live(domain) == []
+
+
 def _tree(root: Path, *, skip: Path | None = None) -> dict[str, bytes | None]:
     found: dict[str, bytes | None] = {}
     for path in sorted(root.rglob("*")):

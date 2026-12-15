@@ -196,7 +196,7 @@ def test_help_topic_and_overview(tmp_path, monkeypatch, capsys):
     assert shown.out == direct.out and shown.err == ""
     assert main(("--help",)) == 0
     overview = capsys.readouterr().out
-    assert ("  ptest exclusive -- <command>      # run a command holding the "
+    assert ("  ptest exclusive -- <command>    # run a command holding the "
             "whole machine (see ptest help exclusive)") in overview.splitlines()
     topic_line = next(line for line in overview.splitlines()
                       if line.startswith("  ptest help <topic>"))

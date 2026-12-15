@@ -7,7 +7,8 @@
   runs the literal command with inherited stdio and returns its exit code.
   ptest's own failures print one `ptest:` line. Ctrl-C, SIGTERM and SIGHUP
   cancel it while queued (130/143/129) and are forwarded to the command while
-  it runs. No `.ptest.toml` is needed, and a nested ptest is refused.
+  it runs (SIGHUP as SIGTERM; under `nohup` SIGHUP stays ignored). No
+  `.ptest.toml` is needed, and a nested ptest is refused.
 - It records nothing: no history, verified, last-green, selection, report or
   `next:` line.
 - `[resources] locks` names starting with `ptest:` are now reserved and
@@ -16,6 +17,12 @@
   process group (a gate that starts its steps with `start_new_session=True`)
   is no longer treated as an escape; once the command exits the usual
   leftover rules apply.
+- Cancelling an exclusive command also stops its descendants that left its
+  process group: the guard signals them as it signals the group (SIGTERM,
+  then SIGKILL after the grace), so a cancelled gate frees the machine
+  instead of leaving its steps running. Ordinary runs cancel as before. The
+  guard manifest gains `exclusive` (sent only when true); guard protocol
+  version stays 2.
 - `ptest` runs are unchanged: the queue wait and handoff rules were moved
   into shared helpers. No guide or skill change.
 

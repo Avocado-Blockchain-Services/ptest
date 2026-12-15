@@ -66,6 +66,12 @@ _STALL_TIMEOUT_S: contextvars.ContextVar[float | None] = contextvars.ContextVar(
 _DECISION_TIMEOUT_S: contextvars.ContextVar[float] = contextvars.ContextVar(
     "ptest_decision_timeout_s", default=C.DEFAULT_ATTEMPT_DECISION_TIMEOUT_S)
 
+# ``ptest exclusive`` marks its manifest the same way, so the guard's cancel
+# also stops the command's descendants outside its process group. Every
+# other caller sees False and launches today's manifest unchanged.
+_EXCLUSIVE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "ptest_exclusive", default=False)
+
 _STALL_RERUN_SUFFIX = "; rerun once alone, report a repeat"
 _STALL_DUMPS_SUFFIX = "; stack dumps above; rerun once alone, report a repeat"
 
@@ -1760,6 +1766,7 @@ def _launch_guard(domain: C.DomainPaths, grant: C.Grant,
         compound_timeout_source=_COMPOUND_TIMEOUT_SOURCE.get(),
         stall_timeout_s=_STALL_TIMEOUT_S.get(),
         attempt_decision_timeout_s=_DECISION_TIMEOUT_S.get(),
+        exclusive=_EXCLUSIVE.get(),
     )
     lease_fd = leases.held_fd(Path(domain.root), grant.run_id)
     if lease_fd is None:
