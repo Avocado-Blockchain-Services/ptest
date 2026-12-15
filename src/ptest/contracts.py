@@ -225,6 +225,11 @@ ATTEMPT_DECISION_STOP_REASONS = frozenset({
 })
 
 LOCK_PATTERN = re.compile(r"[a-z][a-z0-9_.:-]{0,63}")
+# Lock names under this prefix are ptest's own: a project config may not
+# declare them, only ptest puts them on an admission request.
+RESERVED_LOCK_PREFIX = "ptest:"
+# The resource an `exclusive` lease carries (see scheduler._recovery_view).
+EXCLUSIVE_RESOURCE = RESERVED_LOCK_PREFIX + "exclusive"
 GROUP_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 ATTEMPT_ID_PATTERN = re.compile(r"a(00[1-9]|010)")
 HEX_LOWER = frozenset("0123456789abcdef")
@@ -531,6 +536,8 @@ class ResourceConfig:
         for lock in locks:
             if not LOCK_PATTERN.fullmatch(lock):
                 raise ValueError(f"lock name {lock!r} is not safe")
+            if lock.startswith(RESERVED_LOCK_PREFIX):
+                raise ValueError(f"lock name {lock!r} is reserved for ptest")
         object.__setattr__(self, "locks", locks)
         object.__setattr__(self, "memory_mb_per_worker",
                            _check_int("resources.memory_mb_per_worker", self.memory_mb_per_worker, lo=0, hi=1048576))

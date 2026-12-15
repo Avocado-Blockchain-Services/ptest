@@ -44,6 +44,7 @@ from .contracts import (
     Ticket,
     DEFAULT_QUEUE_TIMEOUT_S,
     DEFAULT_SETUP_TIMEOUT_S,
+    EXCLUSIVE_RESOURCE,
     MAX_COMPOUND_TIMEOUT_S,
     MAX_QUEUE_TIMEOUT_S,
     MAX_PENDING_JOBS,
@@ -1127,7 +1128,8 @@ def _escaped_or_unknown(row: dict, observations: list[dict], *, require_absent: 
     return False
 
 
-def _observation_cause(row: dict, observations: list[dict]) -> str | None:
+def _observation_cause(row: dict, observations: list[dict], *,
+                       allow_other_group: bool = False) -> str | None:
     """Why the descendant check fails: 'escape', 'transient', or None (clean).
 
     Positive evidence (a live identity outside the guard group) is an escape
@@ -1137,6 +1139,11 @@ def _observation_cause(row: dict, observations: list[dict]) -> str | None:
     a stale ghost still reports escape. Doubt recorded against a dead or
     changed guard can never be re-observed, so it stays a verdict — only a
     clean pass under a live, unchanged guard may clear stale doubt.
+
+    ``allow_other_group`` drops only the guard-group test: a live descendant
+    of the same uid in another process group is then not an escape. The
+    caller grants it to a running exclusive lease alone; a uid change and
+    every doubt rule above still apply.
     """
     found_transient = False
     for item in observations:
@@ -1152,7 +1159,9 @@ def _observation_cause(row: dict, observations: list[dict]) -> str | None:
         if identity is None:
             found_transient = True
             continue
-        if identity.uid != item["uid"] or identity.pgid != row["guard_pgid"]:
+        if identity.uid != item["uid"]:
+            return "escape"
+        if not allow_other_group and identity.pgid != row["guard_pgid"]:
             return "escape"
     return "transient" if found_transient else None
 
@@ -1259,7 +1268,14 @@ def _recovery_view(conn: sqlite3.Connection, row: dict, now: float, *, persist: 
             _uncertain(row, "grant owner identity is indeterminate")
         return row
     observations = _observations(conn, row, persist=persist)
-    cause = _observation_cause(row, observations)
+    # An exclusive lease holds the whole machine, so while its command runs a
+    # descendant that left the guard's group (persea-check starts every step
+    # with start_new_session=True) cannot overrun anyone's slots: not an
+    # escape. From DRAINING onward, and for every other lease, the guard-group
+    # rule applies unchanged (spec section 4, A4, N1).
+    allow_other_group = (row["state"] in ("RUNNING", "CANCELLING")
+                         and EXCLUSIVE_RESOURCE in _row_resources(conn, row["run_id"]))
+    cause = _observation_cause(row, observations, allow_other_group=allow_other_group)
     if cause == "escape":
         return _uncertain(row, "observed descendants are escaped or indeterminate",
                           "unsupported-detached-descendant")
