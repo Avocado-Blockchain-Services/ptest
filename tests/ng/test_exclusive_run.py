@@ -16,6 +16,7 @@ import signal
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -285,12 +286,14 @@ def test_queued_signal_cancels_and_returns_128_plus_signum(
     assert _live(domain) == []
 
 
+@pytest.mark.parametrize("unconfirmed", ["raises", "returns-false"])
 @pytest.mark.parametrize("signum", [None, signal.SIGTERM])
 def test_unconfirmed_cancel_after_launch_failure_says_so(
-        case, monkeypatch, capsys, signum):
+        case, monkeypatch, capsys, signum, unconfirmed):
     # The guard never launched and the grant could not be revoked: ptest
     # failed, so it prints its one line and its code even when a signal is
-    # pending, never a silent 128 + signum.
+    # pending, never a silent 128 + signum. A cancel_pending that returns
+    # False revoked nothing, exactly like one that raises.
     domain = case.domain(slots=2)
     repo = _repo(domain)
     real_cancel = scheduler.cancel_pending
@@ -304,6 +307,8 @@ def test_unconfirmed_cancel_after_launch_failure_says_so(
 
     def cancel_unconfirmed(domain_, ticket, owner):
         pending.append((ticket, owner))
+        if unconfirmed == "returns-false":
+            return False
         raise C.Problem(code="coordinator-unavailable",
                         message="ledger unavailable", phase="execution")
 
@@ -320,4 +325,84 @@ def test_unconfirmed_cancel_after_launch_failure_says_so(
              if line.startswith("ptest: ")]
     assert lines == [
         "ptest: ownership-uncertain: pending grant remains unconfirmed"]
+    assert _live(domain) == []
+
+
+def _unregistered_cancel_frames() -> SimpleNamespace:
+    """The frames of a guard that took the cancel before it registered:
+    no registration, no attempt-ready, no phase, no facts, EOF."""
+    return SimpleNamespace(
+        registered=False, ready=None, decision_sent=False, phase=False,
+        facts=None, cancel_sent=True, invalid=None, draining=False, eof=True)
+
+
+def _stub_guard(monkeypatch, signum, raw_guard):
+    """Replace the guard launch: the caller's signal arrives, the guard
+    reports ``raw_guard`` with unregistered-cancel frames, nothing runs."""
+    def guard(_domain, _grant, _prepared, _signals, _decide, *_rest):
+        os.kill(os.getpid(), signum)
+        return raw_guard, _unregistered_cancel_frames(), 0.0
+
+    monkeypatch.setattr(operations, "_run_guard", guard)
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM,
+                                    signal.SIGHUP])
+def test_unregistered_cancel_is_the_callers_signal(
+        case, monkeypatch, capsys, signum):
+    # The guard's own pre-registration cancel exit (128 + the signal it was
+    # sent; SIGHUP travels as SIGTERM) and a confirmed revoke: 128 + signum.
+    domain = case.domain(slots=2)
+    repo = _repo(domain)
+    sent = signal.SIGTERM if signum == signal.SIGHUP else signum
+    _stub_guard(monkeypatch, signum, 128 + int(sent))
+    assert _run(domain, ("true",), repo) == 128 + int(signum)
+    assert [line for line in capsys.readouterr().err.splitlines()
+            if line.startswith("ptest: ")] == []
+    assert _live(domain) == []
+
+
+def test_unregistered_cancel_with_unconfirmed_revoke_fails(
+        case, monkeypatch, capsys):
+    # cancel_pending returning False revoked nothing (the guard may have
+    # registered in the ledger before it died): ptest's failure, not a
+    # clean signal.
+    domain = case.domain(slots=2)
+    repo = _repo(domain)
+    real_cancel = scheduler.cancel_pending
+    pending: list = []
+
+    def cancel_refused(domain_, ticket, owner):
+        pending.append((ticket, owner))
+        return False
+
+    _stub_guard(monkeypatch, signal.SIGTERM, 128 + signal.SIGTERM)
+    monkeypatch.setattr(scheduler, "cancel_pending", cancel_refused)
+    try:
+        code = _run(domain, ("true",), repo)
+    finally:
+        for ticket, owner in pending:
+            real_cancel(domain, ticket, owner)
+    assert len(pending) == 1
+    assert code == 70
+    lines = [line for line in capsys.readouterr().err.splitlines()
+             if line.startswith("ptest: ")]
+    assert lines == [
+        "ptest: ownership-uncertain: pending grant remains unconfirmed"]
+    assert _live(domain) == []
+
+
+@pytest.mark.parametrize("raw_guard", [70, 75, 0, 128 + signal.SIGKILL])
+def test_unregistered_guard_crash_is_not_a_clean_signal(
+        case, monkeypatch, capsys, raw_guard):
+    # A pending signal and a confirmed revoke, but the guard ended some
+    # other way than its own cancel exit (protocol 70, registration 75,
+    # killed): the handoff failure stays ptest's, with its one line.
+    domain = case.domain(slots=2)
+    repo = _repo(domain)
+    _stub_guard(monkeypatch, signal.SIGTERM, raw_guard)
+    assert _run(domain, ("true",), repo) == 70
+    lines = [line for line in capsys.readouterr().err.splitlines()
+             if line.startswith("ptest: ")]
+    assert lines == ["ptest: protocol-mismatch: guard handoff was incomplete"]
     assert _live(domain) == []

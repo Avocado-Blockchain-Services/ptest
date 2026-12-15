@@ -63,12 +63,13 @@ _UNCONFIRMED = ("ownership-uncertain", "pending grant remains unconfirmed")
 
 def _revoke(domain: C.DomainPaths, ticket: C.Ticket,
             owner: C.ProcessIdentity) -> bool:
-    """Cancel a grant no guard registered; False if that is unconfirmed."""
+    """Cancel a grant no guard registered; True only if the scheduler
+    confirmed it. A False return (the row is registered, gone or not ours)
+    revoked nothing, exactly like a raised problem."""
     try:
-        scheduler.cancel_pending(domain, ticket, owner)
+        return scheduler.cancel_pending(domain, ticket, owner) is True
     except C.Problem:
         return False
-    return True
 
 
 def _no_gate() -> C.Reason | None:
@@ -153,12 +154,15 @@ def _run_admitted(domain: C.DomainPaths, ticket: C.Ticket, grant: C.Grant,
         if not frames.registered:
             if not _revoke(domain, ticket, owner):
                 return _failed(_problem(*_UNCONFIRMED))
+            # Exclusive-only (the run command keeps protocol-mismatch here):
+            # the guard took the caller's cancel before it registered. Its
+            # own cancel exit plus the confirmed revoke prove nothing ran
+            # under the grant, so this is the caller's own signal, as for a
+            # failed launch above; any other guard exit stays a failure.
             if (signals.number is not None and frames.cancel_sent
+                    and raw_guard == 128 + signals.guard_signal
                     and frames.invalid is None and not frames.phase
                     and frames.facts is None):
-                # The guard took the caller's cancel before it registered:
-                # the revoke proves nothing ran under the grant, so this is
-                # the caller's own signal, as for a failed launch above.
                 return 128 + signals.number
         return _failed(_problem("protocol-mismatch",
                                 "guard handoff was incomplete"))
