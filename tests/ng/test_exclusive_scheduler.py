@@ -19,7 +19,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -91,14 +91,16 @@ def _setsid_tree(tmp_path: Path, mode: str = "plain"):
                               detach=detach, grandchild=others[0])
     finally:
         # Releasing the grandchild (and a detached guard) unwinds the tree:
-        # each level reaps the next.
+        # each level reaps the next. The detach byte frees a detach-mode
+        # child that a failing test left blocked before detaching.
         release.signal()
         release.signal()
+        detach.signal()
         try:
             guard.wait(timeout=_WATCHDOG_S)
         except subprocess.TimeoutExpired:
             # guard is our unreaped child: its pid and group id cannot be reused.
-            with _ignore_gone():
+            with suppress(ProcessLookupError):
                 os.killpg(guard.pid, signal.SIGKILL)
             guard.wait()
         for proc in descendants:
@@ -257,3 +259,19 @@ def test_exclusive_lease_with_reparented_setsid_step_keeps_escape_rule(case, tmp
         assert tree.grandchild.is_running() and tree.grandchild.pid not in under_guard
         _persisted_reconcile(case, domain, "second")
         assert _row(domain, grant.run_id) == ("UNCERTAIN", "unsupported-detached-descendant")
+
+
+@pytest.mark.parametrize("mode", ["plain", "detach"])
+def test_setsid_tree_cleanup_after_early_failure_leaves_no_process(tmp_path, mode):
+    procs: list[psutil.Process] = []
+    with pytest.raises(AssertionError, match="early failure"):
+        with _setsid_tree(tmp_path, mode=mode) as tree:
+            guard = psutil.Process(tree.guard.pid)
+            procs = [guard, *guard.children(recursive=True)]
+            assert len(procs) == 3
+            raise AssertionError("early failure")
+    # Orphans are reaped by init or a subreaper, so wait (bounded) for them.
+    _, alive = psutil.wait_procs(procs, timeout=_WATCHDOG_S)
+    for proc in alive:
+        with suppress(psutil.NoSuchProcess):
+            assert proc.status() == psutil.STATUS_ZOMBIE, proc
