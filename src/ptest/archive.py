@@ -318,6 +318,9 @@ def load(project_root: Path) -> Archive | None:
         raise ArchiveError("tests_archive cannot be read") from None
     if not stat.S_ISDIR(info.st_mode):
         raise ArchiveError("tests_archive is not a real directory")
+    if (not os.path.lexists(root / ARCHIVE_DIR / ARCHIVE_FILE)
+            and not archive_exists(root)):
+        return None  # only empty directories, left behind by a git mv restore
     try:
         raw = safe_files.read_regular(root, f"{ARCHIVE_DIR}/{ARCHIVE_FILE}",
                                       ARCHIVE_MAX_BYTES + 1)

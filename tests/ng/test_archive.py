@@ -352,7 +352,8 @@ def test_load_refuses_unsafe_archives_o14_4(tmp_path, setup):
     elif setup == "dir-symlink":
         os.symlink(outside, archive)
     elif setup == "no-md":
-        archive.mkdir()
+        (archive / "tests").mkdir(parents=True)
+        (archive / "tests" / "test_x.py").write_text("def test_x():\n    pass\n")
     elif setup == "md-symlink":
         archive.mkdir()
         os.symlink(outside / "ARCHIVE.md", archive / "ARCHIVE.md")
@@ -588,3 +589,14 @@ def test_an_archive_file_that_is_a_link_or_unreadable_dir_still_exists(tmp_path)
     (tmp_path / "tests_archive").mkdir()
     os.symlink(tmp_path / "nowhere", tmp_path / "tests_archive" / "link")
     assert A.archive_exists(tmp_path)
+
+
+def test_load_treats_empty_directories_as_no_archive(tmp_path):
+    """Smoke finding: --done prune with nothing archived was refused with
+    'ARCHIVE.md is missing' because an earlier restore left empty dirs."""
+    (tmp_path / "tests_archive" / "tests").mkdir(parents=True)
+    assert A.load(tmp_path) is None
+    assert A.check(tmp_path, None) == ()
+    (tmp_path / "tests_archive" / "tests" / "test_x.py").write_text("def test_x():\n    pass\n")
+    with pytest.raises(A.ArchiveError):
+        A.load(tmp_path)
