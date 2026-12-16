@@ -22,6 +22,8 @@ FASTER_SHARE = 0.8
 _ELLIPSIS = "…"
 _DIRTY = "optimize: commit or stash tracked changes first"
 _NO_LINES = "optimize: no coverage line data from this run"
+_NO_TEST_DATA = "optimize: no per-test data from this run"
+_RED_NO_FAILED = "optimize: run failed but no test failed (coverage thresholds?)"
 _MAX_ROWS = 50
 _PHASES_DONE = ("prune", "speed")
 
@@ -39,6 +41,7 @@ class TargetRow:
     baseline_s: float
     now_s: float | None
     state: str
+    reference_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,7 +183,22 @@ def no_session_abort() -> Outcome:
 # ------------------------------------------------------------------ refusals
 
 _REFUSALS: dict[str, tuple[K, str]] = {
-    "not-pytest": (K.FIX_COMMAND, "optimize supports pytest only"),
+    "not-pytest": (K.FIX_COMMAND,
+                   "optimize supports pytest and vitest (this project runs <kind>)"),
+    "vitest-version": (K.TELL_USER,
+                       "optimize: the installed vitest version cannot be read"),
+    "vitest-old": (K.TELL_USER, "optimize: vitest 3 or later is needed"),
+    "vitest-coverage-package": (
+        K.TELL_USER,
+        "optimize: install @vitest/coverage-v8 first (same version as vitest)"),
+    "vitest-projects": (K.TELL_USER,
+                        "optimize: vitest projects, workspace and browser "
+                        "are not supported"),
+    "vitest-reporters": (K.TELL_USER,
+                         "optimize: this vitest config sets reporters or outputFile"),
+    "vitest-runner-flags": (
+        K.TELL_USER,
+        "optimize: remove reporter/coverage/config flags from runner args"),
     "unknown-child": (K.FIX_COMMAND, "optimize: unknown child"),
     "child-not-allowed": (K.FIX_COMMAND, "optimize takes no child here"),
     "child-name": (K.FIX_COMMAND, "optimize: this child name cannot be used in a command"),
@@ -205,6 +223,12 @@ _REFUSALS: dict[str, tuple[K, str]] = {
 @_safe
 def refuse(code: str, *, child: str | None = None, detail: str = "") -> Outcome:
     detail = render.terminal_text(detail)
+    if code == "not-pytest":
+        action, reason = (K.FIX_COMMAND,
+                          "optimize supports pytest and vitest "
+                          f"(this project runs {detail})")
+        return Outcome(_lines(reason.removeprefix("optimize: ")),
+                       _decision(action, None, reason), 2)
     if code == "needs-child":
         action, reason = K.FIX_COMMAND, "optimize needs one child"
         if detail:
@@ -227,6 +251,21 @@ def refuse(code: str, *, child: str | None = None, detail: str = "") -> Outcome:
 # -------------------------------------------------------------------- phases
 
 @_safe
+def _problem_outcome(head: str, problem: str | None) -> Outcome | None:
+    """The status outcome for a recorded session problem, or None."""
+    if not problem:
+        return None
+    if problem == "red-no-failed-test":
+        return Outcome(_lines(head, _RED_NO_FAILED.removeprefix("optimize: ")),
+                       _decision(K.TELL_USER, None, _RED_NO_FAILED), 0)
+    if problem == "no-test-data":
+        return Outcome(_lines(head, _NO_TEST_DATA.removeprefix("optimize: ")),
+                       _decision(K.REPORT, None, _NO_TEST_DATA), 0)
+    return Outcome(_lines(head, _NO_LINES),
+                   _decision(K.REPORT, None, _NO_LINES), 0)
+
+
+@_safe
 def before(*, child: str | None, dirty: bool, red_runs: int,
            problem: str | None) -> Outcome:
     c = _c(child)
@@ -235,9 +274,9 @@ def before(*, child: str | None, dirty: bool, red_runs: int,
     if dirty:
         return Outcome(_lines("phase before", _DIRTY),
                        _decision(K.FIX_SETUP, f"ptest optimize{c}", _DIRTY), 0)
-    if problem:
-        return Outcome(_lines("phase before", _NO_LINES),
-                       _decision(K.REPORT, None, _NO_LINES), 0)
+    failed = _problem_outcome("phase before", problem)
+    if failed is not None:
+        return failed
     if red_runs >= 2:
         reason = "optimize: suite still red after one fix: stop and decide"
         return Outcome(_lines("phase before", reason), _decision(K.TELL_USER, None, reason), 0)
@@ -248,13 +287,19 @@ def before(*, child: str | None, dirty: bool, red_runs: int,
 
 @_safe
 def prune(*, child: str | None, seconds_left: float, worklist_path: str,
-          groups: int, targets: int) -> Outcome:
+          groups: int, targets: int,
+          scope_files: int | None = None) -> Outcome:
     c = _c(child)
-    lines = _lines(
+    texts = [
         f"phase prune, {format_left(seconds_left)}",
         f"worklist: {worklist_path} ({groups} candidate groups, {targets} speed targets)",
         "archive only clear redundancy; when unsure, keep the test; one commit per cluster",
-        "never archive a failed test, conftest.py, a fixture or a helper module")
+        "never archive a failed test, conftest.py, a fixture or a helper module"]
+    if scope_files is not None:
+        texts.append(
+            f"coverage scope: {scope_files} files (the project's own coverage "
+            "settings); lines outside it are not checked")
+    lines = _lines(*texts)
     if seconds_left <= 0:
         return Outcome(lines, _decision(K.RUN, f"ptest optimize{c} --done prune",
                                         "prune budget used: commit and move on"), 0)
@@ -276,17 +321,25 @@ def check_failed(*, child: str | None, phase: str, violations: Sequence[str]) ->
 
 @_safe
 def speed(*, child: str | None, seconds_left: float, rows: Sequence[TargetRow],
-          worklist_path: str) -> Outcome:
+          worklist_path: str, scoped_reference: bool = False) -> Outcome:
     c = _c(child)
     open_count = sum(1 for r in rows if r.state == "open")
     total = len(rows)
-    table = [f"{r.test_id}: {_seconds(r.baseline_s)} → {_seconds(r.now_s)} [{r.state}]"
-             for r in rows]
-    lines = _lines(
+    if scoped_reference:
+        table = [
+            f"{r.test_id}: before {_seconds(r.baseline_s)} · reference "
+            f"{_seconds(r.reference_s)} → now {_seconds(r.now_s)} [{r.state}]"
+            for r in rows]
+    else:
+        table = [f"{r.test_id}: {_seconds(r.baseline_s)} → {_seconds(r.now_s)} [{r.state}]"
+                 for r in rows]
+    texts = [
         f"phase speed, {format_left(seconds_left)}: {open_count} of {total} targets open",
         f"worklist: {worklist_path}",
-        "one rewrite attempt per test; never weaken an assertion; faster means under 80%",
-        *_bounded(table))
+        "one rewrite attempt per test; never weaken an assertion; faster means under 80%"]
+    if scoped_reference and any(r.state == "needs reference" for r in rows):
+        texts.append("run the target's file through ptest before editing it")
+    lines = _lines(*texts, *_bounded(table))
     done = f"ptest optimize{c} --done speed"
     if seconds_left <= 0:
         return Outcome(lines, _decision(K.RUN, done, "speed budget used: commit and move on"), 0)
@@ -307,8 +360,9 @@ def after(*, child: str | None, dirty: bool, runs: int, reused: bool,
     if dirty:
         return Outcome(_lines(head, _DIRTY),
                        _decision(K.FIX_SETUP, f"ptest optimize{c}", _DIRTY), 0)
-    if problem:
-        return Outcome(_lines(head, _NO_LINES), _decision(K.REPORT, None, _NO_LINES), 0)
+    failed = _problem_outcome(head, problem)
+    if failed is not None:
+        return failed
     if restore or unexplained:
         lines = [head]
         if restore:
@@ -395,6 +449,14 @@ def aborted(*, before_commit: str | None, archived: Sequence[str],
 def damaged(*, file: str, action: bool) -> Outcome:
     reason = f"optimize: session state is damaged ({file})"
     return Outcome(_lines(reason), _decision(K.REPORT, None, reason), 2 if action else 0)
+
+
+@_safe
+def runner_mismatch(*, stored: str, current: str, action: bool) -> Outcome:
+    reason = "optimize: session runner differs from this project"
+    status = (f"session was started for {stored}; this project runs {current}")
+    return Outcome(_lines(status, reason),
+                   _decision(K.REPORT, None, reason), 2 if action else 0)
 
 
 @_safe

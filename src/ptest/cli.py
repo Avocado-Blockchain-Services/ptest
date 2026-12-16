@@ -4916,7 +4916,15 @@ def _main(raw_args: tuple, prefix: _CliPrefix, json_requested: bool) -> int:
                 started = time.monotonic()
                 remote_merge_api = (remote.remote_merge
                                     if remote is not None else None)
+                root_started = time.time()
                 code = monorepo.execute_full(children, run_full)
+                try:
+                    from . import optimize_run
+                    optimize_run.restamp_root_run(
+                        domain, tuple(child.config for child in children),
+                        root_started)
+                except Exception:
+                    pass
                 if simulated_codes:
                     code = remote_merge_api.worst_exit(order_codes)
                     if not cancelled:

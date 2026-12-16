@@ -199,7 +199,9 @@ def test_r1_not_pytest(case, monkeypatch, capsys):
     support.init_git_repo(root)
     code, lines = _call(monkeypatch, capsys, domain, root)
     assert code == 2
-    assert _next(lines) == ("fix-command", None, "optimize supports pytest only")
+    assert _next(lines) == (
+        "fix-command", None,
+        "optimize supports pytest and vitest (this project runs command)")
 
 
 def test_r2_monorepo_root_without_child_lists_children(case, monkeypatch, capsys):

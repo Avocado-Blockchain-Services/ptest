@@ -115,7 +115,8 @@ def test_abort_without_session():
 
 
 @pytest.mark.parametrize("code, kw, action, reason", [
-    ("not-pytest", {}, K.FIX_COMMAND, "optimize supports pytest only"),
+    ("not-pytest", {"detail": "command"}, K.FIX_COMMAND,
+     "optimize supports pytest and vitest (this project runs command)"),
     ("needs-child", {"detail": "api web"}, K.FIX_COMMAND, "optimize needs one child: api web"),
     ("unknown-child", {}, K.FIX_COMMAND, "optimize: unknown child"),
     ("child-not-allowed", {}, K.FIX_COMMAND, "optimize takes no child here"),
