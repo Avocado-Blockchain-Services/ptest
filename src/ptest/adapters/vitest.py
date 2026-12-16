@@ -34,7 +34,6 @@ VITEST_EXCLUSIVE_NOTE = ("Vitest runs as one exclusive command (node node_module
                          "ptest does not own Vitest workers, selection or per-test results")
 VITEST_CAPPED_NOTE = ("ptest caps Vitest at the granted workers; "
                       "ptest does not own Vitest selection or per-test results")
-_VERSION_FILE = "node_modules/vitest/package.json"
 _VERSION_MAX_BYTES = 65536
 _VERSION_RE = re.compile(r"^(\d+)\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?$")
 _MIN_CAPPED_MAJOR = 3
@@ -88,6 +87,34 @@ class _Unknown(Exception):
     """A worker setting ptest cannot read statically."""
 
 
+REPORT_ENV = "PTEST_VITEST_REPORT"
+ARCHIVE_EXCLUDE_TOKEN = "--exclude=tests_archive/**"
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratedControls:
+    """ptest-generated vitest controls of one ``execute()`` (optimize).
+
+    ``session_dir`` is the absolute session directory; it is required when
+    any path below is set. ``reporter_path``/``report_path`` ride in as
+    ``--reporter`` tokens plus ``PTEST_VITEST_REPORT``; ``coverage_dir`` and
+    ``provider`` ride in as the R4 coverage tokens on a full plan. None of
+    this enters ``args``/``full_args``, the compatibility record or
+    ``vitest_full.full_command_qualified``.
+    """
+
+    session_dir: str | None = None
+    exclude_archive: bool = False
+    reporter_path: str | None = None
+    report_path: str | None = None
+    coverage_dir: str | None = None
+    provider: str | None = None
+
+
+GENERATED: contextvars.ContextVar[GeneratedControls | None] = contextvars.ContextVar(
+    "ptest_vitest_generated_controls", default=None)
+
+
 def _problem(code: str, message: str) -> C.Problem:
     return C.Problem(code=code, message=message, phase="execution")
 
@@ -110,13 +137,16 @@ def _require_node_launcher(launcher: tuple[str, ...]) -> None:
         raise _problem("native-config-invalid", "Vitest execution requires a direct Node launcher")
 
 
-def _installed_major(root: Path) -> int | None:
-    """Major version of the project-local Vitest, or None when unknown.
+def package_version(root: Path, package: str) -> str | None:
+    """Version string of the project-local ``package``, or None when unknown.
 
     The package manifest itself must be a regular file (never a symlink) of
     bounded size; a symlinked package directory (pnpm) is fine.
     """
-    path = root / _VERSION_FILE
+    if (not isinstance(package, str) or not package or "/" in package
+            or package in (".", "..") or "\x00" in package):
+        return None
+    path = root / "node_modules" / package / "package.json"
     try:
         stamp = os.lstat(path)
         if not stat.S_ISREG(stamp.st_mode) or stamp.st_size > _VERSION_MAX_BYTES:
@@ -127,8 +157,129 @@ def _installed_major(root: Path) -> int | None:
     except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         return None
     version = data.get("version") if isinstance(data, dict) else None
+    return version if isinstance(version, str) else None
+
+
+def _installed_major(root: Path) -> int | None:
+    """Major version of the project-local Vitest, or None when unknown.
+
+    The package manifest itself must be a regular file (never a symlink) of
+    bounded size; a symlinked package directory (pnpm) is fine.
+    """
+    version = package_version(root, "vitest")
     match = _VERSION_RE.match(version) if isinstance(version, str) else None
     return int(match.group(1)) if match else None
+
+
+def _checked_path(value: object, *, what: str) -> str | None:
+    """The validated absolute generated path, or None when unset."""
+    if value is None:
+        return None
+    if (not isinstance(value, str) or not value or "\x00" in value
+            or "\n" in value or "\r" in value):
+        raise _problem("native-config-invalid",
+                       f"generated vitest {what} path is invalid")
+    try:
+        parsed = Path(value)
+    except ValueError as exc:
+        raise _problem("native-config-invalid",
+                       f"generated vitest {what} path is invalid") from exc
+    if (not parsed.is_absolute() or value != str(parsed)
+            or ".." in parsed.parts):
+        raise _problem("native-config-invalid",
+                       f"generated vitest {what} path is invalid")
+    return value
+
+
+def _generated(config: C.Config) -> GeneratedControls | None:
+    """The validated generated controls, or None when none are set."""
+    controls = GENERATED.get()
+    if controls is None:
+        return None
+    if not isinstance(controls, GeneratedControls):
+        raise _problem("native-config-invalid", "generated vitest controls are malformed")
+    session = _checked_path(controls.session_dir, what="session directory")
+    reporter = _checked_path(controls.reporter_path, what="reporter")
+    report = _checked_path(controls.report_path, what="report")
+    coverage = _checked_path(controls.coverage_dir, what="coverage directory")
+    paths = [path for path in (reporter, report, coverage) if path is not None]
+    if paths and session is None:
+        raise _problem("native-config-invalid",
+                       "generated vitest controls need a session directory")
+    for path in paths:
+        if (str(Path(path).parent) != session
+                or Path(path).name in {"", ".", ".."}):
+            raise _problem("native-config-invalid",
+                           "generated vitest controls path is outside the session")
+    if coverage is not None and coverage == session:
+        raise _problem("native-config-invalid",
+                       "generated vitest coverage directory is invalid")
+    if (reporter is None) != (report is None):
+        raise _problem("native-config-invalid",
+                       "generated vitest reporter controls are incomplete")
+    if coverage is not None and report is None:
+        raise _problem("native-config-invalid",
+                       "generated vitest coverage controls need a report")
+    provider = controls.provider
+    if provider is not None and not isinstance(provider, str):
+        raise _problem("native-config-invalid",
+                       "generated vitest coverage provider is invalid")
+    if (provider in ("v8", "istanbul")) != (coverage is not None):
+        raise _problem("native-config-invalid",
+                       "generated vitest coverage provider is invalid")
+    if not isinstance(controls.exclude_archive, bool):
+        raise _problem("native-config-invalid",
+                       "generated vitest controls are malformed")
+    return controls
+
+
+def generated_tokens(config: C.Config, plan_execution: str) -> tuple[str, ...]:
+    """ptest-generated vitest argv tokens, between ``run`` and configured args.
+
+    In order: the archive exclude token, the reporter pair, then (on a full
+    plan that measures session coverage) the eleven R4 coverage tokens.
+    """
+    controls = _generated(config)
+    if controls is None:
+        return ()
+    tokens: list[str] = []
+    if controls.exclude_archive:
+        tokens.append(ARCHIVE_EXCLUDE_TOKEN)
+    if controls.reporter_path is not None:
+        tokens += ["--reporter=default", "--reporter=" + controls.reporter_path]
+    if controls.coverage_dir is not None and plan_execution == "full":
+        tokens += (
+            "--coverage.enabled=true",
+            f"--coverage.provider={controls.provider}",
+            "--coverage.reporter=json",
+            f"--coverage.reportsDirectory={controls.coverage_dir}",
+            "--coverage.thresholds.lines=0",
+            "--coverage.thresholds.functions=0",
+            "--coverage.thresholds.branches=0",
+            "--coverage.thresholds.statements=0",
+            "--coverage.thresholds.perFile=false",
+            "--coverage.thresholds.100=false",
+            "--coverage.thresholds.autoUpdate=false",
+        )
+    return tuple(tokens)
+
+
+def generated_env(config: C.Config) -> tuple[tuple[str, str], ...]:
+    """The worker env carrying the per-run JSON report path, or empty."""
+    controls = _generated(config)
+    if controls is None or controls.report_path is None:
+        return ()
+    return ((REPORT_ENV, controls.report_path),)
+
+
+def measures_session_coverage(config: C.Config, plan_execution: str) -> bool:
+    """True when this run's generated argv turns vitest coverage on."""
+    try:
+        controls = _generated(config)
+    except Exception:
+        return False
+    return (controls is not None and controls.coverage_dir is not None
+            and plan_execution == "full")
 
 
 def _owns_workers(args: tuple[str, ...]) -> bool:
@@ -382,11 +533,12 @@ def prepare(config: C.Config, plan: C.Plan, grant: C.Grant,
             else tuple(config.runner.args) + tuple(config.runner.full_args))
     decided = DECISION.get()
     bounded = bound(config) if decided is _UNSET else decided
-    argv = tuple(config.runner.launcher) + (VITEST_ENTRY, "run") + tail
+    generated = generated_tokens(config, plan.execution)
+    argv = tuple(config.runner.launcher) + (VITEST_ENTRY, "run") + generated + tail
     workers = grant.slots
     if bounded is not None and bounded.limit is not None:
         workers = min(workers, bounded.limit)
-    env = () if bounded is None else worker_env(workers)
+    env = (() if bounded is None else worker_env(workers)) + generated_env(config)
     try:
         summary = C.summarize_command(
             C.RunnerKind.VITEST, plan.mode, argv,
