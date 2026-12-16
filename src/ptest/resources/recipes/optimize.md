@@ -40,6 +40,8 @@ prune; after `--done prune` nothing more may be archived.
 - Never archive `conftest.py`, fixtures or helpers. Archive tests only.
 - Move with `git mv tests/a/test_x.py tests_archive/tests/a/test_x.py`; the path under `tests_archive/`
   repeats the original path. Add one row per archived test (a file row archives every test in it).
+- To archive one test of a file that stays, cut the function out and paste it, with the imports it needs,
+  into the file at the same path under `tests_archive/`; its row names the function id.
 - Parameter variants are not rows: ids carry no `[...]` part.
 - Keep `tests_archive/ARCHIVE.md` in the exact shape of the template below. ptest refuses a row with no
   archived file, an archived test with no row, and a covering test that is not in the suite.
@@ -86,12 +88,11 @@ optional. Zero rows is valid.
 When the comparison names lost lines, ptest lists the archived tests that cover them.
 
 1. `git mv` each listed test back to its original path and drop its row from `ARCHIVE.md`.
-2. Commit, then run the command the `next:` line shows. Rounds are bounded: after the last allowed
-   after-run ptest ends the session and reports; do not loop beyond it.
-3. For lost lines that no archived test explains, the status names the speed commit to revert. `git revert`
-   that commit, then run the command shown. Do this in the same round as the restores: the session
-   has one restore round. Lost lines that remain after the last allowed after-run are not yours to hide;
-   report them to the user.
+2. For lost lines that no archived test explains, the status lists the speed commits; `git revert` the one
+   that lost them. Do this in the same round as the restores: the session has one restore round.
+3. Commit, then run the command the `next:` line shows. Rounds are bounded: after the last allowed
+   after-run ptest ends the session and reports; do not loop beyond it. Lost lines that remain then are
+   not yours to hide; report them to the user.
 
 ## Review
 
