@@ -126,8 +126,30 @@ def _commits_since(root: Path, base: str | None) -> tuple[str, ...]:
                  raw.decode("utf-8", "replace").splitlines() if line)
 
 
+def _speed_commits(root: Path, base: str | None) -> tuple[str, ...]:
+    """Session commits that leave the archive alone: the speed rewrites.
+
+    A prune commit always touches ``tests_archive/`` (the archived file or its
+    row), and archiving after ``--done prune`` is refused, so dropping those
+    leaves the commits an unexplained lost line can come from.
+    """
+    every = _commits_since(root, base)
+    if not every:
+        return ()
+    raw = _git(root, "log", "--format=%h", "-n", "200", f"{base}..HEAD",
+               "--", archive.ARCHIVE_DIR)
+    if raw is None:
+        return every
+    pruned = {line.strip() for line in raw.decode("utf-8", "replace").splitlines()
+              if line.strip()}
+    return tuple(item for item in every if item.split(" ", 1)[0] not in pruned)
+
+
 def _changed_between(root: Path, base: str, head: str) -> frozenset[str] | None:
-    raw = _git(root, "diff", "--relative", "--name-only", "-z", base, head)
+    # --no-renames: a measured file renamed in a speed commit must show its old
+    # path too, or the O9.5 check misses it and reports every line as lost.
+    raw = _git(root, "diff", "--relative", "--no-renames", "--name-only", "-z",
+               base, head)
     if raw is None:
         return None
     return frozenset(item.decode("utf-8", "replace")
@@ -461,6 +483,9 @@ def _done_prune(project: _Project, directory: Path,
     if violations:
         return _refused(session, "prune", violations)
     with S.locked(directory):
+        session = S.load(directory) or session
+        if session.phase != "prune":
+            return _speed_status(project, directory, session)
         S.write_file(directory, "archived-deps.json",
                      cov.encode_archived_deps(_archived_deps(project, loaded)))
         moved = S.advance(session, "speed", now=time.time())
@@ -524,6 +549,9 @@ def _done_speed(project: _Project, directory: Path,
     if head is not None and head == session.before_commit:
         return _finish(project, directory, session, "nothing-changed", ())
     with S.locked(directory):
+        session = S.load(directory) or session
+        if session.phase != "speed":
+            return _after_status(project, directory, session)
         moved = S.advance(session, "after", now=time.time())
         S.save(directory, moved)
     return _after_status(project, directory, moved)
@@ -613,8 +641,9 @@ def _lost(project: _Project, directory: Path, session: S.Session, lost,
                        restore=still)
     if first:
         with S.locked(directory):
-            S.save(directory, replace(session, restore_round=1, compared_commit=head))
-    commits = _commits_since(project.root, session.before_commit) if unexplained else ()
+            current = S.load(directory) or session
+            S.save(directory, replace(current, restore_round=1, compared_commit=head))
+    commits = _speed_commits(project.root, session.before_commit) if unexplained else ()
     return optimize.after(child=session.child, dirty=False, runs=session.after_runs,
                           reused=session.after_reused, problem=None, restore=still,
                           unexplained=unexplained, commits=commits)

@@ -312,9 +312,11 @@ def after(*, child: str | None, dirty: bool, runs: int, reused: bool,
         lines = [head, "lost coverage lines: restore these tests (git mv back, drop the row):"]
         lines += _bounded(list(restore))
         if unexplained:
-            lines.append("no archived test explains these lines; revert the speed commit:")
+            lines.append("no archived test explains these lines; revert the speed commit that lost them:")
             lines += _bounded(list(unexplained))
-            lines += _bounded(list(commits))
+            if commits:
+                lines.append("speed commits (newest first):")
+                lines += _bounded(list(commits))
         return Outcome(tuple(_line(t) for t in lines), _decision(
             K.RUN, _full(False), "optimize: restore the listed tests first"), 0)
     lines = _lines(head, "a red after run: one fix attempt per failing cluster, else git revert",

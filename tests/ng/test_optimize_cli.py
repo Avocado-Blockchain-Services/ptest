@@ -1385,3 +1385,34 @@ def test_o17_4_report_token_only_on_full_cov_runs_of_before_and_after(
     assert not list(d.glob("cov-*.json"))
     assert call()[0] == 0 and _session(domain, root) is None
     assert token_count("--full", "--cov", "--again") == 0           # session over
+
+
+def test_unexplained_lines_list_only_speed_commits(tmp_path):
+    """Final review (O9.7): the revert list for unexplained lost lines names the
+    speed commits only. A prune commit touches tests_archive/ and must not be
+    offered for revert, or an agent undoes archive work it is restoring."""
+    from ptest import optimize_cmd
+    root = tmp_path / "repo"
+    support.init_git_repo(root, files={"tests/test_a.py": "def test_a():\n    pass\n",
+                                       "tests/test_b.py": "def test_b():\n    pass\n"})
+    base = support.git(root, "rev-parse", "HEAD").strip()
+    support.git(root, "mv", "tests/test_a.py", "x.py")
+    (root / "tests_archive" / "tests").mkdir(parents=True)
+    support.git(root, "mv", "x.py", "tests_archive/tests/test_a.py")
+    support.git_commit_all(root, "prune: archive test_a")
+    (root / "tests" / "test_b.py").write_text("def test_b():\n    assert True\n")
+    support.git_commit_all(root, "speed: rewrite test_b")
+    listed = optimize_cmd._speed_commits(root, base)
+    assert [item.split(" ", 1)[1] for item in listed] == ["speed: rewrite test_b"]
+
+
+def test_measured_file_rename_counts_as_changed(tmp_path):
+    """Final review (O9.5): a measured file renamed after the before commit must
+    show its old path, so the comparison refuses instead of losing every line."""
+    from ptest import optimize_cmd
+    root = tmp_path / "repo"
+    support.init_git_repo(root, files={"src/a.py": "x = 1\n" * 20})
+    base = support.git(root, "rev-parse", "HEAD").strip()
+    support.git(root, "mv", "src/a.py", "src/b.py")
+    head = support.git_commit_all(root, "rename").strip()
+    assert "src/a.py" in optimize_cmd._changed_between(root, base, head)

@@ -22,12 +22,14 @@ ptest never edits or deletes a test, and a person reviews everything at the end.
    early; the archive and your commits stay.
 
 Never run `ptest --full` outside these lines during a session. Never change the test command, its
-arguments, the coverage settings or `.ptest.toml` in a session: ptest compares before and after, and a
+arguments, the coverage settings, `.ptest.toml`, `pyproject.toml`, `pytest.ini`, `tox.ini`, `setup.cfg`
+or `.coveragerc` in a session (no new test dependency either): ptest compares before and after, and a
 changed yardstick makes them not comparable.
 
 ## Prune
 
-Archive a test only when it is clearly redundant; when unsure, keep the test.
+Archive a test only when it is clearly redundant; when unsure, keep the test. Archive only in phase
+prune; after `--done prune` nothing more may be archived.
 
 - Reasons are closed: `duplicate-of <test id>`, `covers-nothing-unique`, `tests-removed-code`.
 - `duplicate-of`: another test runs the same code paths with the same checks. Name that test as the
@@ -49,7 +51,8 @@ Take the speed targets in the order given. For each target make one attempt: rem
 expensive read-only setup once per run or worker, replace sleeps and live waits with fakes, narrow what the
 test builds. Keep the assertions; never weaken a check to gain time.
 
-- One attempt per target. If the test is not clearly faster after one rewrite, revert and leave it slow.
+- One attempt per target. Faster means under 80% of its baseline time. If one rewrite does not get
+  there, revert it and leave the test slow.
 - Record it under `## Left slow` as `- <test id> left-slow: <reason>`. Do not try again.
 - Run the single test through ptest (`ptest <file>::<test>`) to check it still passes.
 - A target that is faster, archived with a row, or listed as left slow counts as handled.
