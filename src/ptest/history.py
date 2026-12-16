@@ -19,6 +19,7 @@ import stat
 import time
 import urllib.parse
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1585,6 +1586,110 @@ def read_baseline_file_weights(
                 connection.close()
             except Exception:
                 pass
+
+
+@dataclass(frozen=True, slots=True)
+class TestTiming:
+    """One test of the published baseline with its three phase durations."""
+
+    __test__ = False
+    test_id: str
+    file: str
+    setup_s: float
+    call_s: float
+    teardown_s: float
+
+    @property
+    def total_s(self) -> float:
+        return self.setup_s + self.call_s + self.teardown_s
+
+
+def _with_read_only_store(domain: C.DomainPaths, checkout: C.CheckoutIdentity, read):
+    """Run ``read(connection)`` on the strictly read-only store; None on any error.
+
+    No marker, no set-aside, never ``read_history``: the store bytes stay as
+    they were.
+    """
+    connection = None
+    try:
+        directory = _history_directory(domain, checkout, create=False)
+        if directory is None:
+            return None
+        path = directory / _STORE_NAME
+        if not stat.S_ISREG(os.lstat(path).st_mode) or path.stat().st_size == 0:
+            return None  # missing, empty, a link or not a regular file
+        connection = _open_store_read_only(path, checkout)
+        if connection is None:
+            return None
+        return read(connection)
+    except Exception:
+        return None
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+
+def read_baseline_test_timings(
+    domain: C.DomainPaths, checkout: C.CheckoutIdentity,
+) -> tuple[TestTiming, ...] | None:
+    """Per-test setup/call/teardown seconds of the published baseline.
+
+    A phase the store holds as None counts as 0.0. None for a missing store
+    or baseline, an empty inventory, or any error.
+    """
+    def read(connection: sqlite3.Connection):
+        row = connection.execute(
+            "SELECT inventory FROM baselines WHERE singleton = 1"
+        ).fetchone()
+        if row is None:
+            return None
+        inventory = _inventory_from_dict(_decode_json(row[0]))
+        timings = tuple(
+            TestTiming(
+                test_id=record.id, file=record.file,
+                setup_s=record.setup_s or 0.0, call_s=record.call_s or 0.0,
+                teardown_s=record.teardown_s or 0.0)
+            for record in inventory.tests)
+        return timings or None
+
+    return _with_read_only_store(domain, checkout, read)
+
+
+def read_baseline_head(
+    domain: C.DomainPaths, checkout: C.CheckoutIdentity,
+) -> str | None:
+    """The commit the published baseline was recorded at, or None."""
+    def read(connection: sqlite3.Connection):
+        row = connection.execute(
+            "SELECT head FROM baselines WHERE singleton = 1").fetchone()
+        if row is None or not isinstance(row[0], str) or not row[0]:
+            return None
+        return row[0]
+
+    return _with_read_only_store(domain, checkout, read)
+
+
+def read_last_full_run_seconds(
+    domain: C.DomainPaths, checkout: C.CheckoutIdentity,
+) -> float | None:
+    """Execution seconds of the newest passed or failed full run, or None.
+
+    Looks at the newest ``_FULL_EVIDENCE_WINDOW`` summaries.
+    """
+    def read(connection: sqlite3.Connection):
+        for summary in _summary_rows(connection, _FULL_EVIDENCE_WINDOW):
+            entry = _comparable_entry(summary)
+            if entry is None or not entry[2]:
+                continue
+            if summary.get("status") not in ("passed", "failed"):
+                continue
+            return entry[0]
+        return None
+
+    return _with_read_only_store(domain, checkout, read)
 
 
 def read_history(

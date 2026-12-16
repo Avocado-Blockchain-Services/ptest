@@ -48,6 +48,7 @@ import sqlite3
 import stat
 import threading
 import time
+import urllib.parse
 import zlib
 from array import array
 from collections.abc import Iterable, Mapping
@@ -108,7 +109,7 @@ __all__ = [
     "RecordedNode", "RunDependencies", "SelectionStore", "GateRefusal",
     "RefusalRecord",
     "SELECTION_STORE_MAX_BYTES", "SELECTION_STORE_TARGET_BYTES",
-    "open_store", "remove_store",
+    "open_store", "remove_store", "TestDependencies", "read_test_dependencies",
 ]
 
 
@@ -1852,3 +1853,107 @@ class SelectionStore:
                 conn.execute(
                     "INSERT OR REPLACE INTO kv(key, value) VALUES"
                     "('python_minor', ?)", (str(python[1]),))
+
+
+# -- read-only dependency reader (ptest optimize) -----------------------------
+
+@dataclass(frozen=True, slots=True)
+class TestDependencies:
+    """The decoded dependency sets of one test node (newest record)."""
+
+    __test__ = False
+    nodeid: str
+    test_file: str
+    functions: frozenset[tuple[str, str]]
+    modules: frozenset[str]
+    data: frozenset[str]
+    opaque: bool
+
+
+def read_test_dependencies(
+    domain: C.DomainPaths, project_id: str,
+) -> dict[str, TestDependencies] | None:
+    """Per node id the dependency sets of its newest record, strictly read-only.
+
+    A node's own context is joined with the contexts of its fixtures (the
+    fixture row of the node's own run, else the union of the fixture's rows);
+    ``opaque`` is sticky. Ids that no longer resolve are skipped. The store
+    is opened ``mode=ro`` with ``query_only``: never created, never
+    recovered, no journal. None for a missing, unsafe, damaged, oversized,
+    busy or foreign store and on any other error; never raises.
+    """
+    conn = None
+    try:
+        if not isinstance(project_id, str) or not _HEX32.fullmatch(project_id):
+            return None
+        db = _project_dir(domain, project_id, create=False) / "selection.db"
+        stamp = _check_db_file(db)
+        if stamp is None or stamp.st_size == 0:
+            return None
+        absolute = Path(os.path.abspath(db))
+        conn = sqlite3.connect(
+            f"file:{urllib.parse.quote(str(absolute), safe='/')}?mode=ro",
+            uri=True, timeout=5.0)
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("BEGIN")
+        if (not set(_TABLES) <= _tables_present(conn)
+                or _read_schema_version(conn) != _SCHEMA_VERSION):
+            return None
+        after = os.lstat(db)
+        if (after.st_dev, after.st_ino) != (stamp.st_dev, stamp.st_ino):
+            return None
+        return _read_dependencies(conn)
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _read_dependencies(conn: sqlite3.Connection) -> dict[str, TestDependencies]:
+    path_of = {row[0]: row[1] for row in conn.execute(
+        "SELECT id, path FROM paths")}
+    func_of = {row[0]: (path_of[row[1]], row[2]) for row in conn.execute(
+        "SELECT id, path_id, qualname FROM funcs") if row[1] in path_of}
+    recorded = {row[0]: row[1] for row in conn.execute(
+        "SELECT run_id, recorded_at FROM runs")}
+    by_run: dict[tuple[int, str], object] = {}
+    union: dict[int, list] = {}
+    for fixture_id, run_id, blob in conn.execute(
+            "SELECT fixture_id, run_id, deps FROM fixture_deps"):
+        ctx = _unpack_ctx(blob)
+        by_run[(fixture_id, run_id)] = ctx
+        union.setdefault(fixture_id, []).append(ctx)
+    newest: dict[str, tuple] = {}
+    for nodeid, test_file, run_id, deps, fixtures in conn.execute(
+            "SELECT nodeid, test_file, run_id, deps, fixtures FROM nodes"):
+        key = (-recorded.get(run_id, 0.0), run_id)
+        current = newest.get(nodeid)
+        if current is None or key < current[0]:
+            newest[nodeid] = (key, test_file, run_id, deps, fixtures)
+    out: dict[str, TestDependencies] = {}
+    for nodeid, (_, test_file, run_id, deps, fixtures) in newest.items():
+        contexts = [_unpack_ctx(deps)]
+        for fixture_id in _unpack_ids(fixtures):
+            own = by_run.get((fixture_id, run_id))
+            if own is not None:
+                contexts.append(own)
+            else:
+                contexts.extend(union.get(fixture_id, ()))
+        functions: set[tuple[str, str]] = set()
+        modules: set[str] = set()
+        data: set[str] = set()
+        opaque = False
+        for ctx in contexts:
+            opaque = opaque or bool(ctx.opaque)
+            functions.update(func_of[f] for f in ctx.functions if f in func_of)
+            modules.update(path_of[p] for p in ctx.modules if p in path_of)
+            data.update(path_of[p] for p in ctx.data if p in path_of)
+        out[nodeid] = TestDependencies(
+            nodeid=nodeid, test_file=test_file, functions=frozenset(functions),
+            modules=frozenset(modules), data=frozenset(data), opaque=opaque)
+    return out
