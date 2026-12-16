@@ -1,15 +1,13 @@
 # T1 report
-Branch feature/remote-fake-queue-T1, worktree ptest-T1. Files: src/ptest/remote_plan.py, src/ptest/history.py (read_baseline_file_weights only, no new imports), tests/ng/test_remote_plan.py.
-Verified: `ptest --base feature/remote-fake-queue` -> 45 passed, next: continue; `ptest tests/ng/test_history.py` -> 153 passed (includes the no-forbidden-imports guard).
-Process note: tests and implementation were written before the first run, so no red run was observed; 3 test-expectation errors (not code) were fixed after the first run.
-Decisions: dynamic-config refusal fires only when the selected config is parseable-but-nonliteral (a pytest.ini the executability selector cannot parse is skipped by it, as before); empty buckets (zero-weight ties) are dropped so every task has files; unusable weights (nan/inf/negative/bool) fall back to static; files > 8 MiB or unreadable count 1.
-Integration notes: Plan.buckets/test_counts feed T3 Job; T4 must pass Listing.files (project-relative) as `files`. Mixed measured/static weighting per design D4.
-Not verified: ptest --full (not allowed); .pipeline untouched.
-Confidence: medium-high.
+Branch feature/optimize-T1, worktree /home/ingmar/worktrees/ptest/cc-optimize/ptest-T1.
+Implemented: archive.py (predicates, strict parser, load, check V1-V7, ignore_control), invisibility in source (_hide_archive), selection.choose_plan, impact (plan, relevant_paths, legacy walk), source_index (iter_python_files(root, config=None)), selection_engine (_current_digests config kw, read_run hidden=), selection_ingest (read_run hidden=, _drop_hidden), selection_planner (archived node skip).
+Tests: tests/ng/test_archive.py (129), tests/ng/test_archive_invisible.py (35); test_selection_engine fake signatures widened.
+Verification: `ptest --base feature/optimize` -> 1128 passed, next: continue (exit 0).
+Deviations / seams: impact keeps a moved path as a change when it is a trigger basename or matches full_triggers (conftest moved into archive still forces full). choose_plan: visible old path of a move still checked against full_triggers. Planner skips archived node only when file not in index (config-wins safe). New optional params: source_index.iter_python_files(root, config=None), impact._iter_py_files(root, config=None), selection_ingest.read_run(..., hidden=None). T6 must call archive.ignore_control with config. history._reconcile_full_inventory untouched.
 
-## Fix pass 2: finite weights summing to infinity
+## Fix pass 3: moved-into-archive test could be reselected (HIGH)
 
-- Cause: `_usable` checks each weight, nothing bounded the sum, so `math.ceil(total / target)` raised OverflowError.
-- Fix: `src/ptest/remote_plan.py` clamps each measured weight to `_MAX_FILE_WEIGHT_S = 1e9` (still finite, still `measured`), so total, bucket sums and plan weights stay finite.
-- Test: `test_finite_weights_that_sum_to_infinity_still_give_a_valid_plan` (tests/ng/test_remote_plan.py), five files at 1e308. Without the fix: OverflowError at remote_plan.py:176 (1 failed, 45 passed). With it: 46 passed.
-- Commands: `ptest --base feature/remote-fake-queue` -> `next: continue` (46 passed, 795 deferred to gate); `ptest tests/ng/test_remote_plan.py` -> `next: continue` (46 passed).
+- Cause: choose_plan's archive branch skipped the moved change but left its old path in `inventory`, so a broad group prefix, an `always` prefix or a prior-failure obligation reselected a file no longer on disk (pytest usage error).
+- Fix: src/ptest/selection.py (choose_plan) removes the visible old path of every change moved into the archive from `inventory` (only when the config does not claim the archive) before the obligation, group and `always` expansions. `issubset` and `full_ratio` now see the real suite. A prior failure in a moved test now yields full `prior-failure` (absent from inventory).
+- Tests (tests/ng/test_archive_invisible.py): broad group + src change, `always` prefix, prior-failure obligation; each asserts the moved file is absent from plan.files. Without the fix those 3 fail (3 failed, 35 passed); with it 38 passed.
+- Commands: `ptest tests/ng/test_archive_invisible.py` -> 38 passed; `ptest --base feature/optimize` -> 55 passed, `next: continue`.

@@ -1,12 +1,12 @@
 # T5 report
-Version 0.9.0 across pyproject, contracts.py:30, uv.lock (uv lock in worktree), 4 test pin files; doctor goldens re-recorded (e603bf38..., 7c1fbc87...) and verified by ptest on test_agent_assessment_contract.py; changelog 0.9.0 entry; help env entries (test_help overview test extended, RED first not separately run: goldens/help asserted via ptest after edit).
-Verification: `ptest --base feature/remote-fake-queue` -> 7787 passed, 28 skipped, "next: continue · passed" (pyproject full trigger ran the full suite; dirty-tree note since run happened pre-commit).
-docs/ptest-agent.md and repository-agent-guide.md untouched. No migration.
-Note: help text says "the scenario that simulated run plays" - T4 scenario grammar lives in remote_queue.parse_scenario.
+Branch feature/optimize-T5, worktree /home/ingmar/worktrees/ptest/cc-optimize/ptest-T5, one commit on da593ce.
+Done: recipes/optimize.md (+_RECIPE_FILES last), guide line in both guide files (one added line, byte-identical, sha 9d18282f...), _PREVIOUS_GUIDE_SHA256S entry, help topic + overview + topics line, changelog ## Unreleased, README subsection, fixture c85be09, tests/ng/test_optimize_docs.py, test_help.py VALID_TOPICS/banned list.
+Touched outside the brief's owned list: tests/ng/test_remote_cli.py (hash literal + oracle comment only), required by design.md T5 acceptance 6; without it test_agent_guidance_is_byte_identical goes red.
+Tests: `ptest --base feature/optimize <10 pin-related files>` 519 passed; bare `ptest` 497 passed (exit 0). No --full run.
+Integration note: recipe template is embedded byte-for-byte (test asserts); T1/T6 parse tests can read it from the recipe. Help text mentions tests_archive and ARCHIVE.md behaviour per design.
+Not done: README/test_checklist/test_agent_rules/test_resources/test_writing_tests_guidance/test_agent_assessment_contract needed no change (no hash moved).
 
-# T5 fix report (remote fake queue, review round 2, 2026-12-14)
-
-- help.py:41-42: the two PTEST_REMOTE lines are now the design's verbatim text (scenario grammar restored).
-- docs/changelog.md 0.9.0: added nothing-recorded, refused flags, without-PTEST_REMOTE-nothing-changes bullets; corrected exit claim (79 only for simulated pass; failures exit 1/70; all end `next: report`).
-- tests/ng/test_help.py: overview test now asserts "never a real green".
-- `ptest --base feature/remote-fake-queue` (worktree root): exit 0, 7787 passed, 28 skipped; `next: continue · passed`.
+## Fix round 2: Restore guidance vs O9.7 / design 2.5
+- optimize.md loop step 5 and Restore step 3 now tell the agent to `git revert` the speed commit the status names for lost lines no archived test explains, in the same round as the restores; only lines remaining after the last after-run are reported.
+- Added test_recipe_restore_reverts_the_speed_commit_for_unexplained_lines (tests/ng/test_optimize_docs.py).
+- `ptest --base feature/optimize`: 20 passed; final `ptest: next: continue`.

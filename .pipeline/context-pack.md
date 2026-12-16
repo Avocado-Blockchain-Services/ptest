@@ -1,41 +1,72 @@
-# Context pack — ptest 0.9.0 remote fake queue (stage 1)
+# Context pack — ptest optimize (spec O1-O17)
 
-Worktree: /home/ingmar/worktrees/ptest/cc-remote-fake-queue/ptest  (branch feature/remote-fake-queue, off local main 8bb7145)
-.pipeline/progress.md and this file are working state: NEVER stage or commit them (.pipeline/ is partly tracked; add files by name).
+Worktree: /home/ingmar/worktrees/ptest/cc-optimize/ptest (branch feature/optimize, off local main 0ba5e70)
+.pipeline/ is partly TRACKED: never stage it. `git add` files by name only; never `git add -A` / `.`.
 
-## Specs (read both; amendment wins)
-- docs/superpowers/specs/2026-10-02-remote-fake-queue-design.md   (base: §1 activation, §2 plan, §3 pack, §4 queue+fake, §5 merge, §6 output, negative contracts, acceptance 1-8)
-- docs/specs/2026-12-14-ptest-0.9.0-remote-fake-queue.md          (M1-M10: separate RemoteOutcome type, no RunResult; extra refused flags; extra untouched stores; fixed next: line; constants; run dir; help/changelog; acceptance 9-13)
-Keep it simple: development mode only. No network, no GCP, no coordinator slot, no [setup].
+## Spec (source of truth)
+- docs/specs/2026-12-14-ptest-optimize.md — read O1-O17 in full. Acceptance O17 items name the owning clause.
+- Do NOT bump the version (no pyproject/contracts PTEST_VERSION/uv.lock/golden-version edits). Changelog heading is
+  `## Unreleased` (test_writing_tests_guidance.py accepts `## (Unreleased|x.y.z)` as lines[2]).
+- Follow the secure-by-spec skill (abuse cases O14, negative contracts O15 as tests). After source changes:
+  `graphify update .` in your worktree.
 
 ## Runner and test commands (ptest repo: root has .ptest.toml)
 - runner: ptest. Read docs/ptest-agent.md before touching tests. Never pytest directly.
-- after each edit, from the worktree root: `ptest`  (bare; runs the tests the change reaches)
-- one file / folder:                          `ptest tests/ng/test_remote_plan.py`
-- the ONE integrated gate, Verify phase only, once at the end: `ptest --full`  (never per task)
+- after each edit, from the worktree root: `ptest`   (bare; runs the tests the change reaches)
+- one file / folder: `ptest tests/ng/test_optimize_worklist.py`
+- NEVER `ptest --full` in a task. The ONE integrated gate, Verify phase only, once at the end: `ptest --full`.
 - never add --workers/--timeout/--queue-timeout; never pipe ptest output; follow the final `ptest: next:` line.
-- coverage command / coverage gate / install command: none (ptest owns setup).
-- localOnlyPaths: [] . No DB migrations (no migration head).
-- after source changes: `graphify update .` in the worktree.
+- coverage command / gate / install command: none (ptest owns setup). localOnlyPaths: []. No DB migrations.
+- Do not touch `.ptest.toml`: new `tests/ng/test_optimize_*.py` files need no `groups` entry (as test_remote_*.py).
+- Never run `ptest update` / `ptest init` here.
 
 ## Precedent to imitate
-- src/ptest/next_action.py + tests/ng/test_next_action.py : small pure module, C.NextAction, `_cut` reason bound (C.NEXT_REASON_MAX_CHARS = 79), table-driven tests with named oracles. New remote_* modules follow this style (small, pure where possible, frozen dataclasses, `from . import contracts as C`).
+- src/ptest/next_action.py + tests/ng/test_next_action.py: small pure module, frozen dataclasses,
+  `from . import contracts as C`, decisions as `C.NextAction` rendered by `next_action.render_line`,
+  reason bound `C.NEXT_REASON_MAX_CHARS` (79) via `_cut`; table-driven tests whose oracle is a spec clause.
+- Strictly read-only store reader: `history.read_baseline_file_weights` (history.py ~L1547, `_open_store_read_only`).
+- Private state dir: `history._history_directory(domain, checkout, create=...)` (~L299) ->
+  `<state domain>/checkouts/<checkout id>/`; session dir is its `optimize/` child (mode 0700,
+  `files.ensure_private_dir`, `files.publish_atomic`, bounded `files.read_regular`).
 
-## Files this feature touches (and owner task)
+## Files this feature touches (owner task)
 New modules (src/ptest/):
-- remote_plan.py      T1  planner: test roots dedupe, units, python_files/norecursedirs via review_context.py's pytest-config reader (_pytest_config_options ~L1301, default patterns ~L1370), weights, N = clamp(ceil(W/T),1,MAX_TASKS), greedy LPT packing, scan-limit refusal, empty suite. Constants TARGET_TASK_WEIGHT_MEASURED_S=240, TARGET_TASK_WEIGHT_COUNTED=400, MAX_TASKS=32.
-- history.py (edit)   T1  add ONLY `read_baseline_file_weights(domain, checkout) -> dict[str, float] | None` using `_open_store_read_only` (~L814) and `_inventory_from_dict` (~L1193); never writes; None on any error. Do NOT use read_history.
-- remote_pack.py      T2  source.tar build (git tracked + untracked-not-ignored; exclusions .env*/.venv/node_modules/.git/gitlinks/devices/FIFOs/sockets; symlink rules; member-name normalisation; sha256; freshness re-snapshot -> changed-during-run; bounds via contracts input limits / source.py _MAX_FILES -> scan-limit; unsafe-path refusal), run dir `<state domain>/remote/<run id>/` mode 0700, deletion at end, dead-owner reclaim reusing the existing pid+birth proof (leases.py / scheduler.py owner_pid+owner_birth) — do not write a second one.
-- remote_queue.py     T3  Queue protocol (submit/status/results/cancel), Job (buckets as `tuple[tuple[str, ...], ...]` file lists + per-bucket static test counts + tar path + sha256 + deadline), per-task result document, FakeQueue, PTEST_REMOTE_FAKE scenario parser (pass, fail:i, lost:i, hang:i, malformed:i, wrong-hash:i, wrong-files:i, delay:s).
-- remote_merge.py     T3  task-result validation, verdict precedence table (130 > 70 > 1 > 79), frozen `RemoteOutcome` (status, exit_code, reason, task counts, failed ids; no serializer), and the fixed next: decision as C.NextAction (dispatched: `report · simulated <verdict>: the code was not tested`; empty suite: `report · simulated: no test files found`).
-- remote.py           T4  orchestration: activation check (PTEST_REMOTE, CLI --full with no paths), refused flags (--workers, --no-setup, --cov, --result-json, --shadow, --queue-timeout -> exit 2 naming the flag), plan->pack->submit->wait (progress ~15 s, deadline via operations.resolve_compound_timeout ~L166, Ctrl-C -> cancel, 130)->merge->output lines (base §6), run-dir cleanup.
-- cli.py (edit)       T4  enter remote path in `_main` (~L4576) after config load, before the local full-run paths (standalone and monorepo `if parsed.full:` ~L4641); make `_end`/_Ledger (~L3621) print the remote next: line and NOT read/write next-outcome.json; no _note_run, no _execute for simulated children; monorepo total per base §6 + M7 (monorepo.execute_full, _emit_monorepo_total, next_action.aggregate).
-New tests (tests/ng/): test_remote_plan.py (T1), test_remote_pack.py (T2), test_remote_queue.py + test_remote_merge.py (T3), test_remote_cli.py (T4: activation, refusals, every scenario e2e, Ctrl-C, never-a-real-green byte snapshots of history db, verified.json, lastgreen dir, full-lease.json, selection.db, next-outcome.json + writers patched to raise, monorepo pytest+vitest, unset-PTEST_REMOTE unchanged).
-Version/docs (T5): pyproject.toml, src/ptest/contracts.py (PTEST_VERSION line only), uv.lock, tests/ng/test_contracts.py, tests/ng/test_acceptance.py, tests/ng/test_next_action.py (version pins), tests/ng/test_agent_assessment_contract.py (DOCTOR_GOLDEN_SHA256 / DOCTOR_ERROR_GOLDEN_SHA256 re-recorded: only the version changed), docs/changelog.md (0.9.0 entry), src/ptest/help.py (one env entry, near PTEST_STATE_DIR ~L38). Precedent: commit 6303cb3 (0.8.1 bump).
-MUST NOT change: docs/ptest-agent.md, src/ptest/resources/repository-agent-guide.md, next-outcome/selection/history writers' behaviour when PTEST_REMOTE is unset.
+- archive.py              T1  ARCHIVE_DIR="tests_archive", is_archive_path(rel), strict bounded ARCHIVE.md reader (1 MiB,
+                              closed reasons, traversal-safe paths), consistency check (rows<->files, failed ids),
+                              ignore_control(project_root) -> ("--ignore=<root>/tests_archive",) only if ARCHIVE.md exists.
+- optimize_worklist.py    T2  pure O6 worklist (groups, 2 s floor, 0.5 s reducible, 80% prefix, 40 cap, clusters, markdown).
+- optimize_coverage.py    T3  pure: reduce pytest-cov json (64 MiB raw / 8 MiB reduced) -> file->line ranges;
+                              compare before/after -> lost lines; map lost lines to archived tests (O9.6).
+- optimize_session.py     T4  session.json + sibling files, phases before->prune->speed->after->finished, budgets
+                              (O2.3), deadlines, yardstick digest (O9.4), failed.json (cap 10 000), scoped timings,
+                              last.json, mark.json persistence; bounded strict parse -> report on corruption.
+- optimize_advice.py      T4  O12 constants + pure decide(R, S, mark) -> (line|None, new_mark); count = fewest tests holding S/2.
+- optimize.py             T4  pure status + next decision (C.NextAction) from plain values (phase, clock, counts,
+                              archive-check result, comparison result); does NOT import T1-T3; no I/O beyond what it is given.
+Edits:
+- history.py              T2  add ONLY read_baseline_test_timings(domain, checkout) -> tuple[TestTiming,...]|None and
+                              the TestTiming dataclass (in history.py, not contracts.py).
+- selection_store.py      T2  add ONLY a strictly read-only per-node-id dependency reader (latest run; functions,
+                              modules, data, opaque). No schema change.
+- source.py, selection.py, source_index.py, selection_planner.py, selection_ingest.py   T1  use archive.is_archive_path
+                              (O10.3: never an input, rename into archive selects nothing, never indexed/dependency/selected,
+                              never matches full_triggers; config naming tests_archive explicitly wins).
+- resources/recipes/optimize.md (new), checklist.py (_RECIPE_FILES), help.py, docs/changelog.md (## Unreleased),
+  docs/ptest-agent.md + src/ptest/resources/repository-agent-guide.md (byte-identical; exactly ONE new line, O13.1),
+  agent_rules.py (_PREVIOUS_GUIDE_SHA256S: add sha256 of the CURRENT guide bytes, as 844375b did),
+  and the tests that pin those (test_help.py, test_checklist.py, test_agent_rules.py, golden hashes in
+  test_agent_assessment_contract.py only if they move)   T5
+- cli.py, adapters/pytest.py, operations.py, monorepo.py   T6  `optimize` in _INSPECTION (~L38), parse branch beside
+                              guide (~L842), `_run_optimize` beside _run_release (~L2834), ./optimize disambiguation as
+                              release (~L610), O12 line near the post-run notices (~L3741, best effort, -q silences);
+                              adapter: cov json token next to requested_coverage (~L484) only for a coverage full run in
+                              phase before/after, and archive.ignore_control after reject_unowned_controls; post-run hooks:
+                              reduce cov.json into the session, append failed ids, store scoped per-test timings.
+                              If a contracts.py field is unavoidable, T6 alone edits contracts.py.
+New tests (tests/ng/): test_archive.py (T1), test_optimize_worklist.py + reader tests (T2),
+test_optimize_coverage.py (T3), test_optimize_session.py + test_optimize_advice.py + test_optimize_decision.py (T4),
+test_optimize_cli.py (T6: O17.1-4, 6-10 e2e, O15.2 store snapshots, O15.3 unchanged-output, O14.4 hostile-input table).
 
-## Ownership notes (settled at setup)
-- Problem codes unsafe-path, scan-limit, changed-during-run, report-invalid, execution-timeout already exist in contracts.py: reuse them via C.Problem / cli._problem. No task except T5 edits contracts.py (T5: the PTEST_VERSION line only). RemoteOutcome lives in remote_merge.py, not contracts.py.
-- No other 0.8.1 pins exist outside the T5 file list (comments in operations/progress/selection_engine/source mention 0.8.1 historically; leave them).
-- T5 runs `uv lock` in its own worktree; never copy the parent checkout's modified uv.lock.
-- Order: T1, T2, T3, T5 start at once; T4 forks after T1-T3 are merged into the chain branch.
+## Must not change
+doctor TIMING-001; `next_action.decide_next`; config schema (no new key); history._reconcile_full_inventory;
+coverage_proof / compatibility record / doctor_fix._has_cov / executability._has_cov behaviour.

@@ -362,3 +362,9 @@ red-before/green-after, adjacent suites green.
 - remote_merge.py RemoteOutcome.__post_init__: added `elif self.tasks < 1: raise ValueError` for every exit_code != EXIT_NO_TESTS.
 - test_remote_merge.py test_outcome_rejects_disallowed: four tasks=0 rows (PASSED/79, FAILED/1, INCOMPLETE/70 report-invalid, CANCELLED/130).
 - `ptest --base feature/remote-fake-queue`: 171 passed; final line `ptest: next: continue`.
+
+## Fix pass: archived-deps path rule, decorated first statement
+- optimize_coverage.py: encode/decode_archived_deps now pass `m` and `d` through `_relative_key` (same rule as `f`).
+- optimize_coverage.py scope_index: scope range starts at min(first body stmt lineno, its decorator linenos).
+- tests: hostile rows (../, absolute, backslash, empty segment, './') for `m` and `d` on encode and decode; scope_at rows for decorated first statement in class and function bodies. RED before (new rows failed), GREEN after.
+- `ptest --base feature/optimize`: 87 passed; `ptest: next: continue`.

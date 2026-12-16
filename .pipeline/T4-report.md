@@ -16,3 +16,8 @@ Notes
 - --base with --full is refused by the existing parser, so "accepts --base" is not reachable (design D10).
 - After a simulated Ctrl-C in a monorepo, later children are not started.
 - Not run: ptest --full (orchestrator's gate). Optional real-subprocess unset --full test not added.
+
+## Fix round 2
+- O12 factor: added test_regrow_factor_binds_alone_when_five_minutes_are_met (mark 2000, R 2499 silent / 2500 prints) in tests/ng/test_optimize_advice.py.
+- N1 fallback: when the next: reason falls back to "see status", no_session now adds status line "to start it: ptest optimize <child> --start" (src/ptest/optimize.py); test asserts it present on fallback and absent otherwise (tests/ng/test_optimize_decision.py).
+- `ptest --base feature/optimize`: 71 passed; final `next: continue` (output was tail-filtered by me, a rules slip).
