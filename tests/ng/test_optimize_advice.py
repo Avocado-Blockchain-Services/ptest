@@ -76,6 +76,12 @@ def test_regrow_factor_just_below_and_at_one_quarter():
     assert A.decide(facts(1500.0, 3000.0), mark)[0] is True
 
 
+def test_regrow_factor_binds_alone_when_five_minutes_are_met():
+    # mark 2000: 1.25 * M = 2500 (+500 s), so only the factor decides at 2499/2500
+    assert A.decide(facts(2499.0, 6000.0), 2000.0) == (False, 2000.0)
+    assert A.decide(facts(2500.0, 6000.0), 2000.0)[0] is True
+
+
 def test_five_minutes_of_debt_just_below_and_at():
     # factor 1.25 is met in both rows (R >= 1.25 * mark); only the 5 min differs
     mark = 800.0

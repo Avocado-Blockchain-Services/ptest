@@ -89,6 +89,8 @@ def test_n1_unknown_time_and_fallback_when_child_makes_it_long():
     out = O.no_session(full_run_s=3600.0, child=long_child)
     assert out.next.reason == "optimize can take all night (~6 h): ask, then start it (see status)"
     assert len(out.next.reason) <= 79
+    assert any(f"ptest optimize {long_child} --start" in line for line in out.lines)
+    assert not any("--start" in line for line in O.no_session(full_run_s=3600.0).lines)
 
 
 def test_n1_hours_formula():

@@ -162,13 +162,14 @@ def no_session(*, full_run_s: float | None, budget_h: float = 4.0,
         estimate = (f"estimate about {_hours(2 * full_run_s + budget_s)}, worst case "
                     f"{_hours(3 * full_run_s + budget_s)}")
         hours = f"~{max(1, round((2 * full_run_s + budget_s) / 3600))} h"
-    lines = _lines("no session: a guided cleanup of a slow suite; only the user starts it",
-                   runs, estimate,
-                   "full runs hold every test slot, so other ptest runs wait")
+    texts = ["no session: a guided cleanup of a slow suite; only the user starts it",
+             runs, estimate,
+             "full runs hold every test slot, so other ptest runs wait"]
     reason = f"optimize can take all night ({hours}): ask, then ptest optimize{c} --start"
     if len(reason) > C.NEXT_REASON_MAX_CHARS:
+        texts.append(f"to start it: {optimize_command(child, 'start')}")
         reason = f"optimize can take all night ({hours}): ask, then start it (see status)"
-    return Outcome(lines, _decision(K.TELL_USER, None, reason), 0)
+    return Outcome(_lines(*texts), _decision(K.TELL_USER, None, reason), 0)
 
 
 @_safe
