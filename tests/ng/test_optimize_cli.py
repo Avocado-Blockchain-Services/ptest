@@ -325,6 +325,7 @@ def test_start_refusals_r6_to_r9(case, monkeypatch, capsys):
 
     domain, root = fresh()
     (root / "tests_archive").mkdir()
+    (root / "tests_archive" / "ARCHIVE.md").write_text("# Archived tests\n")
     code, lines = _call(monkeypatch, capsys, domain, root, "--start")
     assert (code, _next(lines)[0]) == (2, "tell-user")
     assert "review tests_archive/ first" in lines[-1]

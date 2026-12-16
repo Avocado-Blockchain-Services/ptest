@@ -111,10 +111,21 @@ def moved_to_archive(project_root: Path, rel: str) -> bool:
 
 
 def archive_exists(project_root: Path) -> bool:
+    """``tests_archive/`` holds something: any entry but empty directories.
+
+    A restore by ``git mv`` leaves empty directories behind (git tracks no
+    directories); those are no archive. A link or anything odd counts.
+    """
     try:
-        return os.path.lexists(Path(project_root) / ARCHIVE_DIR)
+        path = Path(project_root) / ARCHIVE_DIR
+        if not os.path.lexists(path):
+            return False
+        if not stat.S_ISDIR(os.lstat(path).st_mode):
+            return True
+        regular, bad, too_many = _walk(project_root)
+        return bool(regular or bad or too_many)
     except (OSError, ValueError):
-        return False
+        return True
 
 
 def ignore_dir(project_root: Path, config: C.Config | None = None) -> str | None:

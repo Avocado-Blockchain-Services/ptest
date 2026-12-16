@@ -220,7 +220,8 @@ def refuse(code: str, *, child: str | None = None, detail: str = "") -> Outcome:
     extra: tuple[str, ...] = ()
     if code == "path-collision":
         extra = ("a path named optimize exists here: run its tests with ptest ./optimize",)
-    return Outcome(_lines(reason, *extra), _decision(action, None, reason), 2)
+    return Outcome(_lines(reason.removeprefix("optimize: "), *extra),
+                   _decision(action, None, reason), 2)
 
 
 # -------------------------------------------------------------------- phases

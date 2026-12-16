@@ -573,3 +573,18 @@ def test_check_oversized_archived_test_file_counts_as_unparsable(tmp_path):
     with open(tmp_path / "tests_archive/tests/a/test_big.py", "wb") as handle:
         handle.truncate(4 * 1024 * 1024 + 1)
     assert A.check(tmp_path, archive) == ("archived file has no row: tests/a/test_big.py",)
+
+
+def test_an_archive_of_empty_directories_does_not_exist(tmp_path):
+    """Smoke finding: `git mv` of every test back leaves empty directories
+    (git tracks no directories), and the next --start refused for them."""
+    (tmp_path / "tests_archive" / "tests" / "ng").mkdir(parents=True)
+    assert not A.archive_exists(tmp_path)
+    (tmp_path / "tests_archive" / "tests" / "ng" / "test_x.py").write_text("")
+    assert A.archive_exists(tmp_path)
+
+
+def test_an_archive_file_that_is_a_link_or_unreadable_dir_still_exists(tmp_path):
+    (tmp_path / "tests_archive").mkdir()
+    os.symlink(tmp_path / "nowhere", tmp_path / "tests_archive" / "link")
+    assert A.archive_exists(tmp_path)
