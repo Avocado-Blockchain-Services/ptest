@@ -253,6 +253,54 @@ def test_collect_ids_whitespace_duplicates_and_each_instances(tmp_path):
         assert test.file == test.test_id.split(" > ", 1)[0]
 
 
+def _collect_files_doc(root: Path, entries: list, name="times-hostile.json") -> Path:
+    path = root / name
+    path.write_text(json.dumps({"version": 1, "files": entries}))
+    return path
+
+
+def _hostile_entry(root: Path, titles_list: list):
+    return {
+        "moduleId": str(root) + "/src/hostile.test.js",
+        "state": "passed",
+        "diagnostic": {},
+        "tests": [{"duration": 1.0, "state": "passed", "titles": [title]}
+                  for title in titles_list],
+    }
+
+
+def test_collect_hostile_titles_are_data_cut_at_1024(tmp_path):
+    """R18 hostile-title row, R6.2: control chars, ANSI, markdown,
+    left-slow text and a megabyte title stay data, cut at 1024."""
+    titles = ["a\x00\x01b", "\x1b[31mred\x1b[0m", "**bold** `code`",
+              "slow left-slow: not a worklist item", "m" * 1_000_000]
+    report = _collect_files_doc(tmp_path, [_hostile_entry(tmp_path, titles)])
+    collected = _collect(root=tmp_path, report=report)
+    assert collected.problem is None
+    assert collected.tests is not None
+    assert len(collected.tests) == len(titles)
+    for test in collected.tests:
+        assert len(test.test_id) <= I.ID_MAX_CHARS
+    by_id = {t.test_id: t for t in collected.tests}
+    assert "src/hostile.test.js > slow left-slow: not a worklist item" in by_id
+
+
+def test_collect_ids_cut_at_1024_and_duplicates_sum(tmp_path):
+    """R6.2: ids cut at 1024 chars; titles differing only past the cut
+    are one entry with the summed time."""
+    stem = "t" * 2000
+    report = _collect_files_doc(
+        tmp_path, [_hostile_entry(tmp_path, [stem + "A", stem + "B"])],
+        name="times-cut.json")
+    collected = _collect(root=tmp_path, report=report)
+    assert collected.problem is None
+    assert collected.tests is not None
+    assert len(collected.tests) == 1
+    only = collected.tests[0]
+    assert len(only.test_id) == I.ID_MAX_CHARS
+    assert only.call_s == pytest.approx(0.001 + 0.001)
+
+
 def test_collect_skipped_with_null_duration_counts_zero(tmp_path):
     """R6.6, R17 probe row 2: a skipped test with null duration counts 0."""
     report = _write_report(tmp_path)
@@ -383,6 +431,25 @@ def test_reduce_lines_leaves_out_tests_archive_and_outside(tmp_path):
     assert set(lines) == {"src/math.ts"}
 
 
+def test_reduce_lines_drops_dotdot_keys(tmp_path):
+    """R7.2, R18 row 3: coverage keys outside the root or with `..` are out."""
+    root = str(tmp_path)
+    entry = {"statementMap": {"0": {"start": {"line": 3}}}, "s": {"0": 2}}
+    doc = {f"{root}/src/ok.ts": entry,
+           f"{root}/../evil.ts": entry,
+           "../evil2.ts": entry,
+           f"{root}/src/../evil3.ts": entry}
+    lines = FACTS.reduce_lines(json.dumps(doc).encode(), tmp_path, _config())
+    assert set(lines) == {"src/ok.ts"}
+
+
+def test_reduce_lines_reduced_bound(tmp_path, monkeypatch):
+    """R7.1: a reduced encoding past the 8 MiB bound raises."""
+    monkeypatch.setattr(cov, "REDUCED_MAX_BYTES", 16)
+    with pytest.raises(cov.CoverageDataError):
+        FACTS.reduce_lines(_coverage_bytes(tmp_path), tmp_path, _config())
+
+
 def test_reduce_lines_bounds_and_shapes(tmp_path, monkeypatch):
     """R7.1 bounds (64 MiB raw, 8 MiB reduced); malformed input raises."""
     monkeypatch.setattr(V, "_COVERAGE_RAW_MAX_BYTES", 16)
@@ -478,6 +545,17 @@ def test_read_times_damaged_raises(tmp_path):
 
 def test_store_times_never_raises(tmp_path):
     FACTS.store_times(tmp_path, "before", "bogus", "bogus")  # type: ignore[arg-type]
+
+
+def test_store_times_over_bound_writes_nothing(tmp_path, monkeypatch):
+    """R6.6: a times document past the 8 MiB bound is silently not stored."""
+    monkeypatch.setitem(S.BOUNDS, "times.before.json", 32)
+    session_dir = _session_dir(tmp_path)
+    report = _write_report(tmp_path)
+    collected = _collect(root=tmp_path, report=report)
+    assert collected.tests is not None
+    FACTS.store_times(session_dir, "before", collected, "ab" * 20)
+    assert not (session_dir / "times.before.json").exists()
 
 
 # ----------------------------------------------------------------- controls
@@ -580,6 +658,39 @@ def test_yardstick_parts_and_bounds(tmp_path):
     assert len(yardstick) <= 32
     import re
     assert all(re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", key) for key in yardstick)
+
+
+def test_yardstick_keeps_a_large_lockfile(tmp_path):
+    """R13, R18 last row: a 300 000-byte lockfile stays in the yardstick,
+    so a dependency change between runs is detected, not silent."""
+    _good_project(tmp_path)
+    (tmp_path / "package-lock.json").write_bytes(b"x" * 300_000)
+    yardstick = FACTS.yardstick(_config(), tmp_path)
+    import hashlib
+    assert yardstick["package-lock.json"] == hashlib.sha256(
+        b"x" * 300_000).hexdigest()
+    (tmp_path / "package-lock.json").write_bytes(b"x" * 300_000 + b"y")
+    grown = FACTS.yardstick(_config(), tmp_path)
+    assert set(grown) == set(yardstick)
+    assert grown["package-lock.json"] != yardstick["package-lock.json"]
+
+
+def test_yardstick_keeps_empty_other_lockfiles_and_past_bound(
+        tmp_path, monkeypatch):
+    """R13: every existing lockfile yields a key — empty ones, pnpm/yarn,
+    and one past the 1 MiB bound (hash of the bounded prefix)."""
+    _good_project(tmp_path)
+    (tmp_path / "pnpm-lock.yaml").write_text("")
+    (tmp_path / "yarn.lock").write_text("yarn lockfile v1\n")
+    monkeypatch.setattr(V, "_CONFIG_FILE_MAX_BYTES", 16)
+    (tmp_path / "package-lock.json").write_bytes(b"z" * 300)
+    yardstick = FACTS.yardstick(_config(), tmp_path)
+    import hashlib
+    assert yardstick["pnpm-lock.yaml"] == hashlib.sha256(b"").hexdigest()
+    assert yardstick["yarn.lock"] == hashlib.sha256(
+        b"yarn lockfile v1\n").hexdigest()
+    assert yardstick["package-lock.json"] == hashlib.sha256(
+        b"z" * 17).hexdigest()
 
 
 # ----------------------------------------------------------------- reporter

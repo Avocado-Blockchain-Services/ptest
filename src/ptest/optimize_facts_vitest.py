@@ -41,7 +41,7 @@ _START_NOTES = (
 
 _REPORT_MAX_BYTES = 128 * 1024 * 1024
 _COVERAGE_RAW_MAX_BYTES = 64 * 1024 * 1024
-_CONFIG_MAX_BYTES = 256 * 1024
+_CONFIG_FILE_MAX_BYTES = 1024 * 1024
 _MANIFEST_MAX_BYTES = 64 * 1024
 _MAX_IDS = 200_000
 _FAILED_STATES = frozenset({"failed", "error"})
@@ -188,14 +188,29 @@ def _start_refusal(config: C.Config, root: Path) -> str | None:
 # ------------------------------------------------------------- R13: yardstick
 
 
-def _read_root_file(root: Path, name: str) -> bytes | None:
-    try:
-        data = files.read_regular(Path(root), name, _CONFIG_MAX_BYTES + 1)
-    except C.Problem:
-        return None
-    if not data or len(data) > _CONFIG_MAX_BYTES:
-        return None
-    return data
+def _read_root_files(root: Path) -> dict[str, bytes]:
+    """Bounded bytes of every existing root file the yardstick covers.
+
+    The 1 MiB bound matches the pytest precedent
+    (``optimize_facts_pytest._CONFIG_FILE_MAX_BYTES``): an existing file
+    always yields a key, even an empty one or one past the bound (whose
+    hash covers the first bound + 1 bytes). Only a missing or unreadable
+    file yields no key, so a lockfile that grows past the old 256 KiB
+    adapter-reader bound can never silently leave the yardstick.
+    """
+    found: dict[str, bytes] = {}
+    names = (".ptest.toml", "package.json", "package-lock.json",
+             "pnpm-lock.yaml", "yarn.lock") + \
+        vitest_adapter._VITEST_CONFIGS + vitest_adapter._VITE_CONFIGS + \
+        vitest_adapter._WORKSPACE_FILES
+    for name in names:
+        try:
+            os.lstat(Path(root) / name)
+            found[name] = files.read_regular(
+                Path(root), name, _CONFIG_FILE_MAX_BYTES + 1)
+        except (OSError, C.Problem):
+            continue
+    return found
 
 
 def _yardstick(config: C.Config, root: Path) -> dict[str, str]:
@@ -206,14 +221,8 @@ def _yardstick(config: C.Config, root: Path) -> dict[str, str]:
         "full_args": S.digest(list(runner.full_args)),
         "test_roots": S.digest(list(runner.test_roots)),
     }
-    names = (".ptest.toml", "package.json", "package-lock.json",
-             "pnpm-lock.yaml", "yarn.lock") + \
-        vitest_adapter._VITEST_CONFIGS + vitest_adapter._VITE_CONFIGS + \
-        vitest_adapter._WORKSPACE_FILES
-    for name in names:
-        data = _read_root_file(Path(root), name)
-        if data is not None:
-            parts[name] = hashlib.sha256(data).hexdigest()
+    for name, data in _read_root_files(Path(root)).items():
+        parts[name] = hashlib.sha256(data).hexdigest()
     vitest_version = _package_version(Path(root), "vitest") or ""
     provider, provider_version = _provider(Path(root))
     parts["vitest"] = S.digest(vitest_version)
