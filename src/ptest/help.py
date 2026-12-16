@@ -33,6 +33,7 @@ Inspect and review:
   ptest uninstall                 # remove what ptest set up (see ptest help uninstall)
   ptest update                    # install the latest release (see ptest help update)
   ptest release <run_id>          # free a stuck run's slots (see ptest help release)
+  ptest optimize                  # guided cleanup of a slow suite; only the user starts it (see ptest help optimize)
 
 Local state:
   PTEST_STATE_DIR=/absolute/path  # config, coordination, history, review cache
@@ -45,7 +46,7 @@ Machine output:
   --json on init/register/where/status/history/plan/doctor/update; guide is text-only.
 
 Discover commands:
-  ptest help <topic>              # init register where status history plan doctor guide rules run agents uninstall update release
+  ptest help <topic>              # init register where status history plan doctor guide rules run agents uninstall update release optimize
   ptest <inspection-command> --help  # e.g. ptest doctor --help
   ptest --help | -h               # this overview
 
@@ -490,6 +491,23 @@ lock is held.
 Prints exactly what it released. Exit 0 released or already finished,
 1 refused, 2 bad command or unknown run id."""
 
+_OPTIMIZE = """ptest optimize: guided cleanup of a slow test suite. ptest never edits tests; the coding agent does.
+
+Syntax:
+  ptest optimize [<child>]                       # status and the next step
+  ptest optimize [<child>] --start [--budget H]  # only the user decides this; H = 0.5 to 24 hours, default 4
+  ptest optimize [<child>] --done prune          # check the archive, move to phase speed
+  ptest optimize [<child>] --done speed          # move to phase after
+  ptest optimize [<child>] --abort               # end the session; archive and commits stay
+
+A session measures the suite with `ptest --full --cov`, lets the agent archive
+clear duplicates under tests_archive/ (listed in tests_archive/ARCHIVE.md),
+then speed up the slowest tests, then measures again and compares covered
+lines. Archived tests are invisible to ptest and never run. ptest never edits
+or deletes a test; a person reviews the archive at the end. The agent follows
+each `ptest: next:` line and never runs --start itself. In a monorepo name the
+child first. `ptest guide optimize` prints the recipe for the agent."""
+
 _TOPIC_TEXTS = {
     "init": _INIT,
     "register": _REGISTER,
@@ -505,6 +523,7 @@ _TOPIC_TEXTS = {
     "uninstall": _UNINSTALL,
     "update": _UPDATE,
     "release": _RELEASE,
+    "optimize": _OPTIMIZE,
 }
 
 TOPICS = tuple(_TOPIC_TEXTS)

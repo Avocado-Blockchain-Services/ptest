@@ -201,6 +201,16 @@ stands in for `--full --cov`. Declaring coverage (in `args` or
 `coverage_args`) puts a pytest project in the full mode; only measuring it
 became optional.
 
+### Slow suite: `ptest optimize`
+
+`ptest optimize` is a guided cleanup of a slow suite: the coding agent archives
+clear duplicate tests and speeds up the slowest ones while ptest measures
+covered lines before and after. Only you start it (`ptest optimize --start`,
+optionally `--budget <hours>`); it can take all night. ptest never edits or
+deletes a test, and archived tests stay under `tests_archive/` for you to
+review. The recipe the agent follows is `ptest guide optimize`; the syntax is
+`ptest help optimize`.
+
 ### Reuse without coverage
 
 In the full mode a clean `ptest --full` records a baseline, so a repeat on the

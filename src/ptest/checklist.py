@@ -29,6 +29,7 @@ _RECIPE_FILES = {
     "processes": "recipes/processes.md",
     "time-network": "recipes/time-network.md",
     "tests": "recipes/tests.md",
+    "optimize": "recipes/optimize.md",
 }
 
 # Recipes `ptest guide` prints after the catalog although no catalog item

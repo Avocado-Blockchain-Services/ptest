@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- `ptest optimize`: a guided cleanup of a slow suite, started only by the
+  user (`ptest optimize --start [--budget H]`, 0.5 to 24 hours, default 4;
+  name the child first in a monorepo). A session runs in phases: before
+  (measure with `ptest --full --cov`), prune (the coding agent archives clear
+  duplicates), speed (the agent speeds up the slowest tests, one attempt
+  each), after (measure again and compare covered lines), finished.
+  `--done prune`, `--done speed` and `--abort` move or end it; every command
+  prints one `ptest: next:` line. ptest never edits or deletes a test.
+- Archive: archived tests live under `tests_archive/` and are listed in
+  `tests_archive/ARCHIVE.md`. ptest checks the file strictly and treats the
+  archive as invisible: never run, selected, indexed or counted as a change.
+  A person reviews it at the end.
+- `ptest: slow tests: ...` advice after a full run when at least 10 minutes
+  and 30% of the serial time could be saved; it tells the user to run
+  `ptest optimize` and repeats only when the saving grows by a quarter and
+  5 minutes.
+- `ptest guide optimize` prints the recipe for the agent. The agent guide
+  gains one line: the advice is for the user, never start the session. Run
+  `ptest rules --apply` to get the new guide line.
+- No behaviour change without a session and without
+  `tests_archive/ARCHIVE.md`.
+
 ## 0.9.1
 
 - Remote fake queue: a test folder heavier than one task's target is now
