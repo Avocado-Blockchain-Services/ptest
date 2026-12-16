@@ -58,9 +58,9 @@ class _Stop(Exception):
 def _emit(outcome: optimize.Outcome) -> int:
     try:
         for line in outcome.lines:
-            print(line, file=sys.stderr)
-        print(next_action.render_line(outcome.next, color=sys.stderr.isatty()),
-              file=sys.stderr)
+            sys.stderr.write(line + "\n")
+        sys.stderr.write(next_action.render_line(
+            outcome.next, color=sys.stderr.isatty()) + "\n")
         sys.stderr.flush()
     except (OSError, ValueError):
         pass
