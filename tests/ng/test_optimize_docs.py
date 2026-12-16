@@ -89,6 +89,15 @@ def test_recipe_holds_the_loop_the_template_and_the_rules():
         assert needle in text, needle
 
 
+def test_recipe_restore_reverts_the_speed_commit_for_unexplained_lines():
+    # Oracle: spec O9.7 / design 2.5: unexplained lost lines name a speed commit to revert.
+    text = RECIPE.read_text(encoding="utf-8")
+    restore = text.split("## Restore", 1)[1].split("## Review", 1)[0]
+    assert "git revert" in restore
+    assert "speed commit" in restore
+    assert "git revert" in text.split("## Restore", 1)[0]
+
+
 def test_recipe_does_not_tell_the_agent_to_start_a_session():
     text = RECIPE.read_text(encoding="utf-8")
     # Every mention of --start is framed as the user's decision.

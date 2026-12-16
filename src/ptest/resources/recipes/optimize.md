@@ -16,7 +16,8 @@ ptest never edits or deletes a test, and a person reviews everything at the end.
 4. Phase speed: take the targets in the order given and speed each up. Commit each. Then
    `ptest optimize --done speed`.
 5. Phase after: ptest measures again with `ptest --full --cov` and compares covered lines. Lost lines
-   are listed. Restore the named tests, then run the command shown.
+   are listed. Restore the named tests and `git revert` the speed commits the status names for lines no
+   archived test explains (see Restore), then run the command shown.
 6. Finished: review `tests_archive/ARCHIVE.md` with the user. `ptest optimize --abort` ends a session
    early; the archive and your commits stay.
 
@@ -84,7 +85,10 @@ When the comparison names lost lines, ptest lists the archived tests that cover 
 1. `git mv` each listed test back to its original path and drop its row from `ARCHIVE.md`.
 2. Commit, then run the command the `next:` line shows. Rounds are bounded: after the last allowed
    after-run ptest ends the session and reports; do not loop beyond it.
-3. Lost lines that no archived test explains are not yours to hide. Report them to the user.
+3. For lost lines that no archived test explains, the status names the speed commit to revert. `git revert`
+   that commit, then run the command shown. Do this in the same round as the restores: the session
+   has one restore round. Lost lines that remain after the last allowed after-run are not yours to hide;
+   report them to the user.
 
 ## Review
 
