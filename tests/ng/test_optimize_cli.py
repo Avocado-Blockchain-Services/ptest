@@ -10,11 +10,8 @@ and .pipeline/design.md section 2.1.
 from __future__ import annotations
 
 import hashlib
-import json
-import os
 import re
 import shutil
-import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -22,12 +19,11 @@ from pathlib import Path
 import pytest
 
 import support
-from ptest import archive, cli, config as config_api, contracts as C
+from ptest import archive, cli, config as config_api
 from ptest import history, operations
 from ptest import optimize_coverage as cov
 from ptest import optimize_session as S
 from ptest import selection_store
-from ptest.adapters import pytest as pytest_adapter
 from ptest.history import TestTiming
 
 PROJECT_ID = "ab" * 16
@@ -721,6 +717,20 @@ def test_after_lost_line_names_the_archived_test_and_restore_round(env, baseline
     assert S.read_last(d)["outcome"] == "lost-lines"
 
 
+def test_lost_lines_are_never_answered_with_measure(env, baseline):
+    """O9.7: lost lines whose archived test is no longer archived are still
+    listed (as lines to revert), never answered with a plain measure line."""
+    domain, root, call = env
+    d, _ = _in_after(env, baseline)
+    S.write_file(d, "archived-deps.json",
+                 cov.encode_archived_deps({"tests/test_a.py::test_a": None}))
+    _measure_after(domain, root, d, {"src/a.py": ((1, 1),)})
+    code, lines = call()
+    assert code == 0
+    assert _next(lines)[2] == "optimize: restore the listed tests first"
+    assert any("src/a.py:2" in line for line in lines)
+
+
 def test_after_runs_exhausted_f4(env, baseline):
     """O9.9 / F4: three after runs without a clean comparison."""
     domain, root, call = env
@@ -1065,3 +1075,49 @@ def test_o17_9_archive_moves_and_deletion_run_no_full_suite(case, real):
         assert completed.code == 0, (step, err)
         assert "full suite" not in err and "incomplete-inventory" not in err, (step, err)
         assert completed.next_line.startswith("ptest: next: continue"), completed.next_line
+
+
+def test_monorepo_child_sessions_are_independent(case, monkeypatch, capsys):
+    """O2.1 / O15.5: one session per child; a sibling child and the root see none;
+    the before command is the root gate that runs every child."""
+    domain = case.domain()
+    root = domain.root / "mono"
+    root.mkdir()
+    (root / ".ptest.toml").write_text('version = 2\n[monorepo]\nchildren = ["api", "web"]\n')
+    for number, name in enumerate(("api", "web"), 1):
+        (root / name / "tests").mkdir(parents=True)
+        support.write_file(root / name / "tests/test_x.py", "def test_x():\n    pass\n")
+        support.write_ptest_toml(root / name, kind="pytest", launcher=(sys.executable,),
+                                 project_id=("%02x" % number) * 16, runner_extra=COVERAGE)
+    support.init_git_repo(root)
+    code, lines = _call(monkeypatch, capsys, domain, root, "api", "--start")
+    assert code == 0
+    assert _next(lines)[:2] == ("run", "ptest --full --cov --again")
+    code, lines = _call(monkeypatch, capsys, domain, root, "web")
+    assert code == 0 and _next(lines)[0] == "tell-user"
+    assert any("ptest optimize web --start" in line for line in lines)
+    code, lines = _call(monkeypatch, capsys, domain, root, "api")
+    assert _next(lines)[:2] == ("run", "ptest --full --cov --again")
+    assert _call(monkeypatch, capsys, domain, root, "web", "--abort")[1][-1].endswith("no session")
+    assert _call(monkeypatch, capsys, domain, root, "api", "--abort")[0] == 0
+
+
+def test_o17_11_advice_line_is_wired_into_a_real_full_run(case, real, monkeypatch, capsys):
+    """O12 / O17.11: a green real --full that published a baseline prints the
+    slow-tests line once (before the next: line), the next run is silent, and
+    the run's next: stays continue. The baseline timings are fabricated."""
+    domain, root, _call_unused = real
+    slow = (TestTiming("tests/test_a.py::test_main", "tests/test_a.py", 0.0, 1000.0, 0.0),)
+    monkeypatch.setattr(history, "read_baseline_test_timings", lambda d, c: slow)
+    monkeypatch.chdir(root)
+    args = ("--fixture-domain", str(domain.root), "--full", "--again")
+    assert cli.main(args) == 0
+    err = capsys.readouterr().err.splitlines()
+    assert sum("ptest: slow tests: 16 of 17 min could be saved" in l for l in err) == 1
+    assert err[-1].startswith("ptest: next: continue")
+    assert any("tell the user: ptest optimize (can take all night)" in l for l in err)
+    assert cli.main(args) == 0
+    err = capsys.readouterr().err
+    assert "slow tests" not in err
+    assert cli.main(args[:2] + ("-q",) + args[2:]) == 0
+    assert "slow tests" not in capsys.readouterr().err

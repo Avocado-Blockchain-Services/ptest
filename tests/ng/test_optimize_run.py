@@ -10,16 +10,14 @@ readers are patched at their module boundary.
 from __future__ import annotations
 
 import json
-import os
 import sys
 import types
-from pathlib import Path
 
 import pytest
 
 import support
-from ptest import archive, config as config_api, contracts as C, history, operations
-from ptest import optimize_cmd, optimize_run, selection_store
+from ptest import config as config_api, contracts as C, history, operations
+from ptest import optimize_run, selection_store
 from ptest import optimize_coverage as cov
 from ptest import optimize_session as S
 from ptest.adapters import pytest as pytest_adapter
@@ -318,7 +316,6 @@ def test_o7_3_failed_ids_of_any_run_are_recorded(env):
 
 def test_o8_4_green_scoped_run_stores_target_times(env):
     """O8.4: a green non-full run stores the total time of the session's targets."""
-    from dataclasses import replace
     d = env.session("speed", targets=(S.Target("tests/test_a.py::test_slow",
                                                 "tests/test_a.py", 5.0),))
     ctx = env.begin(env.request(mode=C.Mode.SCOPED, argv=("tests/test_a.py",),

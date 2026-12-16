@@ -33,7 +33,6 @@ _CONFIG_FILE_MAX_BYTES = 1024 * 1024
 _CONFIG_FILES = (".ptest.toml", "pyproject.toml", "pytest.ini", "tox.ini",
                  "setup.cfg", ".coveragerc")
 _JSON_REPORT_FILES = ("pyproject.toml", "pytest.ini", "tox.ini", "setup.cfg")
-_ARCHIVE_DIR = archive.ARCHIVE_DIR
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,10 +204,6 @@ def _full_run_seconds(project: _Project) -> float | None:
 
 def _directory(project: _Project, *, create: bool) -> Path | None:
     return S.directory(project.domain, project.checkout, create=create)
-
-
-def _session_label(session: S.Session) -> str | None:
-    return session.child
 
 
 def _run(parsed, cwd: Path) -> optimize.Outcome:
@@ -604,6 +599,8 @@ def _lost(project: _Project, directory: Path, session: S.Session, lost,
     still = tuple(item for item in explained.restore
                   if loaded is not None and archive.covers(loaded, item))
     unexplained = cov.format_ranges(explained.unexplained)
+    if not still and not unexplained:
+        unexplained = cov.format_ranges(lost)  # never answer "measure" for lost lines
     first = session.restore_round == 0
     if first and session.after_runs >= S.AFTER_RUNS_MAX:
         return _finish(project, directory, session, "lost-lines", cov.format_ranges(lost),
