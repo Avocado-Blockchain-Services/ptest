@@ -123,4 +123,4 @@ def test_help_overview_lists_optimize(tmp_path, monkeypatch, capsys):
             "starts it (see ptest help optimize)\n") in out
     release = out.index("  ptest release <run_id>")
     assert release < out.index("  ptest optimize ")
-    assert "update release optimize\n" in out
+    assert "update release exclusive optimize\n" in out  # 0.9.2 added exclusive
