@@ -698,6 +698,38 @@ def full_refusal_name(tokens: tuple[str, ...], index: int) -> str | None:
     return None
 
 
+ARCHIVE_IGNORE_ENV = "PTEST_PYTEST_ARCHIVE_IGNORE"
+
+
+def _owned_ignore() -> str | None:
+    """The one ptest-owned ``--ignore`` path (the ``tests_archive`` directory).
+
+    ``PTEST_PYTEST_ARCHIVE_IGNORE`` must be an absolute, normalised direct
+    child of ``PTEST_PYTEST_CHECKOUT_ROOT``; anything else is a refusal.
+    Unset (or empty) means no owned path and every ``--ignore`` keeps its
+    full-mode refusal.
+    """
+    raw = os.environ.get(ARCHIVE_IGNORE_ENV)
+    if not raw:
+        return None
+    checkout = os.environ.get("PTEST_PYTEST_CHECKOUT_ROOT")
+    if (not checkout or "\x00" in raw or not os.path.isabs(raw)
+            or not os.path.isabs(checkout)
+            or os.path.normpath(raw) != raw
+            or os.path.basename(raw) in ("", ".", "..")
+            or os.path.dirname(raw) != os.path.normpath(checkout)):
+        _fail("archive ignore binding is invalid")
+    return raw
+
+
+def _without_owned_ignore(tokens: tuple[str, ...], owned: str | None) -> tuple[str, ...]:
+    """``tokens`` minus exactly the owned ``--ignore=<owned>`` spelling."""
+    if owned is None:
+        return tuple(tokens)
+    owned_token = "--ignore=" + owned
+    return tuple(token for token in tokens if token != owned_token)
+
+
 def _reject_full_addopts(tokens: tuple[str, ...]) -> None:
     for index in range(len(tokens)):
         if full_refusal_name(tokens, index) is not None:
@@ -1864,6 +1896,11 @@ class OwnedPlugin:
         # imports can mutate the environment.
         self.checkout_root = os.environ.get("PTEST_PYTEST_CHECKOUT_ROOT")
         self.config_path = os.environ.get("PTEST_PYTEST_CONFIG_PATH")
+        try:
+            self.owned_ignore = _owned_ignore()
+        except BridgeRefusal:
+            # run() refuses an invalid binding before the plugin exists.
+            self.owned_ignore = None
         if roots is None:
             try:
                 decoded = json.loads(os.environ.get("PTEST_TEST_ROOTS", "null"))
@@ -2556,14 +2593,19 @@ class OwnedPlugin:
             if not isinstance(invocation_args, (tuple, list)):
                 invocation_args = ()
             try:
-                invocation_tokens = tuple(
-                    str(token) for token in invocation_args) + _split_addopts(
+                invocation_tokens = _without_owned_ignore(tuple(
+                    str(token) for token in invocation_args),
+                    self.owned_ignore) + _split_addopts(
                         os.environ.get("PYTEST_ADDOPTS"))
                 ini_tokens = _checked_in_addopts(config)
             except BridgeRefusal as refusal:
                 self._refuse(refusal.message)
             for name in narrowing:
                 effective = getattr(option, name, None)
+                if name == "ignore" and self.owned_ignore is not None \
+                        and isinstance(effective, (list, tuple)):
+                    effective = [item for item in effective
+                                 if str(item) != self.owned_ignore]
                 if not effective:
                     continue
                 if _flag_supplies(invocation_tokens, name):
@@ -3263,8 +3305,20 @@ class AdvancedPlugin(OwnedPlugin):
         # this option: every other effective option still identifies.
         identity_exempt = {"cov_fail_under"}
         option = getattr(config, "option", None)
+        owned_ignore = getattr(self, "owned_ignore", None)
+
+        def _identity_value(key: str, value: Any) -> Any:
+            # The ptest-owned archive ignore is not part of the runtime
+            # identity: a run with and without it must compare equal.
+            if (key == "ignore" and owned_ignore is not None
+                    and isinstance(value, (list, tuple))):
+                kept = [item for item in value if str(item) != owned_ignore]
+                return kept or None
+            return value
+
         self._effective_options = {
-            str(key): repr(value) for key, value in vars(option).items()
+            str(key): repr(_identity_value(str(key), value))
+            for key, value in vars(option).items()
             if key not in dynamic and key not in identity_exempt
             and not _coverage_option(str(key))
         } if option is not None else {}
@@ -3743,6 +3797,7 @@ def run(argv: list[str] | tuple[str, ...] | None = None) -> int:
         execution = os.environ.get("PTEST_EXECUTION")
         if execution is not None and execution not in {"scoped", "selected", "full"}:
             _fail("pytest execution binding is invalid")
+        owned_ignore = _owned_ignore()
         try:
             roots = tuple(json.loads(os.environ.get("PTEST_TEST_ROOTS", "null")))
         except (TypeError, ValueError):
@@ -3755,7 +3810,7 @@ def run(argv: list[str] | tuple[str, ...] | None = None) -> int:
             # addopts.  In particular, a combined ``-qc`` may otherwise make
             # pytest open an attacker-selected file before our hooks run.
             _reject_full_addopts(_split_addopts(os.environ.get("PYTEST_ADDOPTS")))
-            _reject_full_addopts(tuple(argv))
+            _reject_full_addopts(_without_owned_ignore(tuple(argv), owned_ignore))
         selected_files = _selected_files() if execution == "selected" else ()
         if selected_files and tuple(argv[-len(selected_files):]) != selected_files:
             _fail("selected pytest files differ from the executor binding")

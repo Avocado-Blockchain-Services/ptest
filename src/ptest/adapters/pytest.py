@@ -1,7 +1,9 @@
 """Bounded, local-only preparation for the native pytest bridge."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
+import contextvars
 import hashlib
 import json
 import re
@@ -117,6 +119,111 @@ def _qualified_profile_catalog(config: C.Config) -> dict[str, str] | None:
 def qualified_profile(config: C.Config) -> dict[str, str] | None:
     """Expose the closed catalog lookup to the adapter registry."""
     return _qualified_profile_catalog(config)
+
+
+ARCHIVE_IGNORE_ENV = "PTEST_PYTEST_ARCHIVE_IGNORE"
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratedControls:
+    """ptest-generated pytest controls of one ``execute()`` (optimize, 0.10.0).
+
+    ``coverage_json`` is the absolute path of the raw pytest-cov json report;
+    it becomes a token only on a full plan that measures coverage.
+    ``ignore_dir`` is the absolute ``tests_archive`` directory, a direct child
+    of the resolved project root; it becomes ``--ignore=<ignore_dir>`` on
+    every plan. Neither enters ``coverage_args``, ``coverage_proof`` or the
+    compatibility record.
+    """
+
+    coverage_json: str | None = None
+    ignore_dir: str | None = None
+
+
+GENERATED: contextvars.ContextVar[GeneratedControls | None] = contextvars.ContextVar(
+    "ptest_pytest_generated_controls", default=None)
+
+
+def _generated(config: C.Config) -> GeneratedControls | None:
+    """The validated generated controls, or None when none are set."""
+    controls = GENERATED.get()
+    if controls is None:
+        return None
+    if not isinstance(controls, GeneratedControls):
+        raise _problem("native-config-invalid", "generated pytest controls are malformed")
+    report = controls.coverage_json
+    if report is not None and (
+            not isinstance(report, str) or not report or not report.startswith("/")
+            or "\x00" in report or "\n" in report or "\r" in report
+            or "::" in report or Path(report).name in {"", ".", ".."}):
+        raise _problem("native-config-invalid", "generated coverage report path is invalid")
+    ignore = controls.ignore_dir
+    if ignore is not None:
+        root = str(_project_root(config).resolve())
+        if (not isinstance(ignore, str) or "\x00" in ignore
+                or not ignore.startswith("/")
+                or ignore != str(Path(ignore))
+                or Path(ignore).name in {"", ".", ".."}
+                or str(Path(ignore).parent) != root):
+            raise _problem("native-config-invalid", "generated archive ignore path is invalid")
+    return controls
+
+
+def declared_json_report(config: C.Config, plan_execution: str) -> str | None:
+    """Path a json coverage report is declared with in ptest-owned argv.
+
+    Looks at ``args``, the requested ``coverage_args`` and, on a full plan,
+    ``full_args``. ``--cov-report=json`` / ``--cov-report json`` mean
+    ``coverage.json``; ``json:PATH`` names PATH; otherwise None.
+    """
+    tokens = tuple(config.runner.args) + requested_coverage(config)
+    if plan_execution == "full":
+        tokens += tuple(config.runner.full_args)
+    for index, token in enumerate(tokens):
+        option, eq, value = token.partition("=")
+        if option != "--cov-report":
+            continue
+        if not eq:
+            value = tokens[index + 1] if index + 1 < len(tokens) else ""
+        kind, colon, path = value.partition(":")
+        if kind == "json":
+            return path if colon and path else "coverage.json"
+    return None
+
+
+def coverage_json_token(config: C.Config, plan_execution: str) -> tuple[str, ...]:
+    """``--cov-report=json:<path>`` for a measured full run with a generated path."""
+    controls = _generated(config)
+    if (controls is None or controls.coverage_json is None
+            or plan_execution != "full"
+            or not measures_coverage(config, "full")
+            or declared_json_report(config, "full") is not None):
+        return ()
+    return ("--cov-report=json:" + controls.coverage_json,)
+
+
+def ignore_token(config: C.Config) -> tuple[str, ...]:
+    """``--ignore=<tests_archive>`` when the generated controls carry one."""
+    controls = _generated(config)
+    if controls is None or controls.ignore_dir is None:
+        return ()
+    return ("--ignore=" + controls.ignore_dir,)
+
+
+def _generated_labels(config: C.Config, plan_execution: str) -> tuple[str, ...]:
+    labels: tuple[str, ...] = ()
+    if coverage_json_token(config, plan_execution):
+        labels += ("coverage.report=json",)
+    if ignore_token(config):
+        labels += ("collection.ignore=tests_archive",)
+    return labels
+
+
+def _owned_env(config: C.Config) -> tuple[tuple[str, str], ...]:
+    controls = _generated(config)
+    if controls is None or controls.ignore_dir is None:
+        return ()
+    return ((ARCHIVE_IGNORE_ENV, controls.ignore_dir),)
 
 
 def _problem(code: str, message: str) -> C.Problem:
@@ -481,7 +588,8 @@ def prepare(config: C.Config, plan: C.Plan, grant: C.Grant,
         _validate_full_roots(config.runner.test_roots)
 
     require_python_launcher(config.runner.launcher)
-    native = tuple(config.runner.args) + requested_coverage(config)
+    native = (tuple(config.runner.args) + requested_coverage(config)
+              + coverage_json_token(config, plan.execution))
     coverage_gate = (_coverage_gate_suffix(native)
                      if plan.execution == "scoped" else ())
     native += coverage_gate
@@ -490,6 +598,7 @@ def prepare(config: C.Config, plan: C.Plan, grant: C.Grant,
         literal_controls += config.runner.test_roots
     reject_unowned_controls(literal_controls,
                             full=plan.execution == "full")
+    native += ignore_token(config)
     if plan.execution == "full":
         native += config.runner.full_args
     else:
@@ -505,6 +614,7 @@ def prepare(config: C.Config, plan: C.Plan, grant: C.Grant,
         raise _problem("admission-invalid", "pytest admission grant carries no worker slot")
     if coverage_gate:
         generated += ("coverage.fail-under=0",)
+    generated += _generated_labels(config, plan.execution)
     if plan.execution == "full":
         native += config.runner.test_roots
     native += suffix
@@ -526,7 +636,7 @@ def prepare(config: C.Config, plan: C.Plan, grant: C.Grant,
             ("PTEST_PYTEST_CHECKOUT_ROOT", str(_project_root(config).resolve())),
             ("PTEST_PYTEST_CONFIG_PATH", "" if config.config_path is None
              else str(config.config_path.resolve())),
-        ),
+        ) + _owned_env(config),
         capability=C.Capability(
             execution=execution, selection=False,
             lifecycle="cooperative-process-group",
@@ -570,17 +680,19 @@ def prepare_advanced(config: C.Config, plan: C.Plan, grant: C.Grant,
     if plan.execution == "full":
         _validate_full_roots(config.runner.test_roots)
     require_python_launcher(config.runner.launcher)
-    leading = tuple(config.runner.args) + requested_coverage(config)
+    leading = (tuple(config.runner.args) + requested_coverage(config)
+               + coverage_json_token(config, plan.execution))
     coverage_gate = (_coverage_gate_suffix(leading)
                      if plan.execution in {"scoped", "selected"} else ())
     controls = (leading + coverage_gate
                 + tuple(config.runner.full_args))
     controls += tuple(config.runner.test_roots if plan.execution == "full" else plan.files)
     reject_unowned_controls(controls, full=plan.execution == "full")
-    native = leading + coverage_gate
+    native = leading + coverage_gate + ignore_token(config)
     generated = ("pytest-xdist.workers=%d" % grant.slots,) if grant.slots > 1 else ()
     if coverage_gate:
         generated += ("coverage.fail-under=0",)
+    generated += _generated_labels(config, plan.execution)
     if plan.execution == "selected":
         # The bridge binds selected files to the argv tail, so owned
         # worker controls (parallel "-n N" or the serial suffix) lead the
@@ -621,6 +733,7 @@ def prepare_advanced(config: C.Config, plan: C.Plan, grant: C.Grant,
         if not re.fullmatch(r"[0-9a-f]{64}", expected_runtime_identity):
             raise _problem("native-config-invalid", "expected pytest runtime identity is malformed")
         env.append(("PTEST_EXPECTED_RUNTIME_IDENTITY", expected_runtime_identity))
+    env.extend(_owned_env(config))
     return C.PreparedRun(
         argv=argv, cwd=_project_root(config), env_updates=tuple(env),
         capability=C.Capability(
