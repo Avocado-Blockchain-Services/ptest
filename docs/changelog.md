@@ -32,6 +32,32 @@
 - No behaviour change without a session, except that a project's own
   unclaimed `tests_archive/` directory is now invisible to selection.
 
+## 0.9.2
+
+- New: `ptest exclusive [--queue-timeout S] [--timeout S] [-q] [-v] --
+  <command>` waits in the machine queue (strict FIFO) for the whole machine,
+  runs the literal command with inherited stdio and returns its exit code.
+  ptest's own failures print one `ptest:` line. Ctrl-C, SIGTERM and SIGHUP
+  cancel it while queued (130/143/129) and are forwarded to the command while
+  it runs (SIGHUP as SIGTERM; under `nohup` SIGHUP stays ignored). No
+  `.ptest.toml` is needed, and a nested ptest is refused.
+- It records nothing: no history, verified, last-green, selection, report or
+  `next:` line.
+- `[resources] locks` names starting with `ptest:` are now reserved and
+  refused in `.ptest.toml`; `ptest:exclusive` marks exclusive leases.
+- While an exclusive command runs, a descendant that left the command's
+  process group (a gate that starts its steps with `start_new_session=True`)
+  is no longer treated as an escape; once the command exits the usual
+  leftover rules apply.
+- Cancelling an exclusive command also stops its descendants that left its
+  process group: the guard sends them the signal it sends the group (the
+  caller's SIGINT or SIGTERM, then SIGKILL after the grace), so a cancelled gate frees the machine
+  instead of leaving its steps running. Ordinary runs cancel as before. The
+  guard manifest gains `exclusive` (sent only when true); guard protocol
+  version stays 2.
+- `ptest` runs are unchanged: the queue wait and handoff rules were moved
+  into shared helpers. No guide or skill change.
+
 ## 0.9.1
 
 - Remote fake queue: a test folder heavier than one task's target is now

@@ -225,6 +225,11 @@ ATTEMPT_DECISION_STOP_REASONS = frozenset({
 })
 
 LOCK_PATTERN = re.compile(r"[a-z][a-z0-9_.:-]{0,63}")
+# Lock names under this prefix are ptest's own: a project config may not
+# declare them, only ptest puts them on an admission request.
+RESERVED_LOCK_PREFIX = "ptest:"
+# The resource an `exclusive` lease carries (see scheduler._recovery_view).
+EXCLUSIVE_RESOURCE = RESERVED_LOCK_PREFIX + "exclusive"
 GROUP_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 ATTEMPT_ID_PATTERN = re.compile(r"a(00[1-9]|010)")
 HEX_LOWER = frozenset("0123456789abcdef")
@@ -531,6 +536,8 @@ class ResourceConfig:
         for lock in locks:
             if not LOCK_PATTERN.fullmatch(lock):
                 raise ValueError(f"lock name {lock!r} is not safe")
+            if lock.startswith(RESERVED_LOCK_PREFIX):
+                raise ValueError(f"lock name {lock!r} is reserved for ptest")
         object.__setattr__(self, "locks", locks)
         object.__setattr__(self, "memory_mb_per_worker",
                            _check_int("resources.memory_mb_per_worker", self.memory_mb_per_worker, lo=0, hi=1048576))
@@ -3168,6 +3175,10 @@ class LaunchManifest:
     compound_timeout_source: str | None = None
     stall_timeout_s: float | None = None
     attempt_decision_timeout_s: float = DEFAULT_ATTEMPT_DECISION_TIMEOUT_S
+    # True only for ``ptest exclusive``: a cancel then also stops the
+    # command's descendants outside the guard's process group. Encoded only
+    # when True, so every other manifest stays byte-identical.
+    exclusive: bool = False
 
     def __post_init__(self) -> None:
         if (not _is_int(self.protocol)
@@ -3212,6 +3223,7 @@ class LaunchManifest:
             "manifest.attempt_decision_timeout_s",
             self.attempt_decision_timeout_s,
             lo=1.0, hi=MAX_ATTEMPT_DECISION_TIMEOUT_S))
+        _check_bool("manifest.exclusive", self.exclusive)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -5056,7 +5068,7 @@ def _manifest_object(manifest: LaunchManifest) -> dict:
         "compound_timeout_source": manifest.compound_timeout_source,
         "stall_timeout_s": manifest.stall_timeout_s,
         "attempt_decision_timeout_s": manifest.attempt_decision_timeout_s,
-    }
+    } | ({"exclusive": True} if manifest.exclusive else {})
 
 
 def encode_launch_manifest(manifest: LaunchManifest) -> bytes:
@@ -5205,7 +5217,8 @@ def decode_launch_manifest(data: bytes | bytearray) -> LaunchManifest:
         if key not in ("protocol", "domain", "grant", "setup", "attempts",
                        "attempt_ids", "setup_timeout_s", "attempt_timeout_s",
                        "compound_timeout_s", "compound_timeout_source",
-                       "stall_timeout_s", "attempt_decision_timeout_s"):
+                       "stall_timeout_s", "attempt_decision_timeout_s",
+                       "exclusive"):
             raise _invalid("protocol-mismatch",
                            "manifest carries an unknown field")
     _check_nesting(obj, MANIFEST_MAX_NESTING)
@@ -5226,6 +5239,7 @@ def decode_launch_manifest(data: bytes | bytearray) -> LaunchManifest:
             stall_timeout_s=obj.get("stall_timeout_s"),
             attempt_decision_timeout_s=obj.get(
                 "attempt_decision_timeout_s", DEFAULT_ATTEMPT_DECISION_TIMEOUT_S),
+            exclusive=obj.get("exclusive", False),
         )
     except (KeyError, TypeError, ValueError):
         raise _invalid("protocol-mismatch",

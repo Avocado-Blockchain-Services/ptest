@@ -2255,6 +2255,28 @@ def test_launch_manifest_stall_timeout_rejects_bad_values(case, value):
         _stall_manifest(case, stall_timeout_s=value)
 
 
+def test_launch_manifest_exclusive_is_encoded_only_when_true(case):
+    plain = _stall_manifest(case)
+    assert plain.exclusive is False
+    assert "exclusive" not in json.loads(C.encode_launch_manifest(plain)[4:])
+    assert C.decode_launch_manifest(
+        C.encode_launch_manifest(plain)).exclusive is False
+    marked = _stall_manifest(case, exclusive=True)
+    body = json.loads(C.encode_launch_manifest(marked)[4:])
+    assert body["exclusive"] is True
+    assert C.decode_launch_manifest(
+        C.encode_launch_manifest(marked)).exclusive is True
+
+
+@pytest.mark.parametrize("value", [1, 0, "true", None])
+def test_launch_manifest_exclusive_rejects_non_bool(case, value):
+    with pytest.raises(Problem):
+        C.decode_launch_manifest(_manifest_raw(
+            case, lambda body: body.update(exclusive=value)))
+    with pytest.raises(TypeError):
+        _stall_manifest(case, exclusive=value)
+
+
 def test_stall_marker_path_appends_done_suffix():
     report = Path("/r/checkouts/abc/reports/native-a001-deadbeef.json")
     assert C.stall_marker_path(report) == Path(str(report) + ".done")

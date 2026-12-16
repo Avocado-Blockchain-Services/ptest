@@ -35,13 +35,13 @@ def main():
         marker.write_text(str(signum))
         raise SystemExit(0)
 
-    if mode in {"signal", "grandchild", "escaped", "orphan"}:
+    if mode in {"signal", "grandchild", "escaped", "escaped_plain", "orphan"}:
         signal.signal(signal.SIGINT, stopped)
         signal.signal(signal.SIGTERM, stopped)
     elif mode == "ignore":
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    if mode in {"grandchild", "escaped", "orphan"}:
+    if mode in {"grandchild", "escaped", "escaped_plain", "orphan"}:
         child_env = None
         pass_fds = ()
         if mode == "orphan":
@@ -49,9 +49,12 @@ def main():
             child_env = dict(
                 os.environ, PTEST_FIXTURE_READY_FD=str(notify_ready))
             pass_fds = (notify_ready,)
+        # "escaped_plain" starts a session-leaving child that keeps the
+        # default dispositions ("plain"): any SIGTERM it receives ends it.
+        child_mode = "plain" if mode == "escaped_plain" else "ignore"
         child = subprocess.Popen(
-            (sys.executable, __file__, "ignore", ready_path, str(marker) + ".child"),
-            start_new_session=(mode == "escaped"), close_fds=True,
+            (sys.executable, __file__, child_mode, ready_path, str(marker) + ".child"),
+            start_new_session=(mode in {"escaped", "escaped_plain"}), close_fds=True,
             env=child_env, pass_fds=pass_fds,
         )
         if mode == "orphan":

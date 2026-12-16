@@ -67,6 +67,12 @@ _STALL_TIMEOUT_S: contextvars.ContextVar[float | None] = contextvars.ContextVar(
 _DECISION_TIMEOUT_S: contextvars.ContextVar[float] = contextvars.ContextVar(
     "ptest_decision_timeout_s", default=C.DEFAULT_ATTEMPT_DECISION_TIMEOUT_S)
 
+# ``ptest exclusive`` marks its manifest the same way, so the guard's cancel
+# also stops the command's descendants outside its process group. Every
+# other caller sees False and launches today's manifest unchanged.
+_EXCLUSIVE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "ptest_exclusive", default=False)
+
 _STALL_RERUN_SUFFIX = "; rerun once alone, report a repeat"
 _STALL_DUMPS_SUFFIX = "; stack dumps above; rerun once alone, report a repeat"
 
@@ -1353,6 +1359,18 @@ class _Signals:
         if self.number is None:
             self.number = int(signum)
 
+    @property
+    def guard_signal(self) -> int | None:
+        """The cancellation the guard protocol carries for ``number``.
+
+        The cancel frame admits only SIGINT and SIGTERM. Only ``exclusive``
+        also traps SIGHUP (its caller's terminal went away), and forwards
+        it as SIGTERM; every other signal is forwarded unchanged.
+        """
+        if self.number == signal.SIGHUP:
+            return int(signal.SIGTERM)
+        return self.number
+
 
 class _Frames:
     """Receive and authenticate one bounded guard frame at a time."""
@@ -1749,6 +1767,7 @@ def _launch_guard(domain: C.DomainPaths, grant: C.Grant,
         compound_timeout_source=_COMPOUND_TIMEOUT_SOURCE.get(),
         stall_timeout_s=_STALL_TIMEOUT_S.get(),
         attempt_decision_timeout_s=_DECISION_TIMEOUT_S.get(),
+        exclusive=_EXCLUSIVE.get(),
     )
     lease_fd = leases.held_fd(Path(domain.root), grant.run_id)
     if lease_fd is None:
@@ -1828,7 +1847,7 @@ def _run_guard(domain: C.DomainPaths, grant: C.Grant,
     try:
         while process.poll() is None:
             if signals.number is not None and not cancel_sent:
-                cancel_sent = _send_cancel(control, grant, signals.number)
+                cancel_sent = _send_cancel(control, grant, signals.guard_signal)
                 frames.cancel_sent = cancel_sent
             wait = _POLL_S
             ready, _, _ = select.select([control], [], [], wait)
@@ -1868,6 +1887,64 @@ def _cancel_result(run_id: str, checkout: C.CheckoutIdentity,
                    started=_iso_now(), runner_code=None,
                    exit_code=128 + signal_number, origin="signal",
                    signal_number=signal_number, queue_s=queue_s)
+
+
+def _attempt_facts(frames: _Frames) -> tuple[int | None, C.Problem | None]:
+    """The execution attempt's raw exit code and guard problem, if reported."""
+    if frames.facts is None:
+        return None, None
+    problem = frames.facts["problem"]
+    return (frames.facts["raw_exit_code"],
+            None if problem is None else C.Problem(**problem))
+
+
+def _command_handoffs(frames: _Frames) -> tuple[bool, bool]:
+    """The (continued, cancelled) handoffs of a one-attempt command guard.
+
+    Continued: the attempt was released, entered execution and reported
+    its facts. Cancelled: a cancel reached the guard after attempt-ready,
+    before the attempt started. Callers with setup or a launch gate add
+    their own handoffs before ``_handoff_valid``.
+    """
+    continued = (frames.ready is not None and frames.decision_sent
+                 and frames.phase and frames.facts is not None)
+    cancelled = (frames.cancel_sent and frames.ready is not None
+                 and not frames.phase and frames.facts is None)
+    return continued, cancelled
+
+
+def _handoff_valid(frames: _Frames, handoff: bool) -> bool:
+    """A complete, authenticated guard protocol around a known handoff."""
+    return (frames.invalid is None and frames.registered and handoff
+            and frames.draining and frames.eof)
+
+
+def _attempt_failure(raw: int | None, raw_guard: int,
+                     guard_problem: C.Problem | None,
+                     signal_number: int | None, *,
+                     stopped_at_gate: bool = False,
+                     stall_dumps_printed: int = 0,
+                     ) -> tuple[bool, C.Reason | None]:
+    """Whether the guard's attempt facts make the run incomplete, and why.
+
+    A missing executable is incomplete only when the runner nevertheless
+    reported an exit; any other guard problem, a missing exit (unless the
+    launch gate stopped the attempt) or an abnormal guard exit without a
+    cancellation is incomplete. Returns (incomplete, reason or None).
+    """
+    if guard_problem is not None:
+        if guard_problem.code == "missing-executable":
+            return raw is not None, _reason(
+                "missing-executable", "runner could not be launched")
+        message = guard_problem.message
+        if guard_problem.code == "post-test-stall":
+            message = _stall_reason_message(message, stall_dumps_printed)
+        return True, _reason(guard_problem.code, message)
+    if ((raw is None and not stopped_at_gate)
+            or (raw_guard != 0 and signal_number is None)):
+        return True, _reason(
+            "state-unavailable", "guard execution did not complete normally")
+    return False, None
 
 
 def _outcome(raw: int | None, cancellation: int | None,
@@ -2179,6 +2256,84 @@ def _poll_with_retry(domain: C.DomainPaths, ticket: C.Ticket,
                 raise _queue_deadline_problem()
             time.sleep(min(C.SCHEDULER_POLL_S,
                            max(0.0, admission.deadline - time.monotonic())))
+
+
+def wait_for_grant(domain: C.DomainPaths, admission: C.AdmissionRequest, *,
+                   queue_timeout_s: float, quiet: bool, verbose: bool,
+                   signals: _Signals, waiting_since: float | None = None,
+                   ) -> tuple[C.Ticket, C.Grant] | None:
+    """Enqueue ``admission`` and wait in FIFO order for its grant.
+
+    Prints the -v admission line and the waiting line exactly as the run
+    command always has. Returns None once a signal recorded in ``signals``
+    has cancelled the still-queued request (``cancel_pending`` confirmed);
+    raises ``C.Problem`` for a queue timeout, an admission problem or an
+    unconfirmed cancellation. ``waiting_since`` is the monotonic time the
+    waiting line counts from (the run command starts it before its
+    pre-admission work); it defaults to the enqueue. The ticket travels
+    with the grant: a caller that cannot launch must still cancel it.
+    """
+    run_id = admission.run_id
+    requested_slots = admission.slots
+    enqueued_at = time.monotonic() if waiting_since is None else waiting_since
+    ticket = _enqueue_with_retry(domain, admission)
+    if verbose:
+        progress.emit(
+            f"ptest: -v admission: requested {requested_slots} "
+            f"slot{'s' if requested_slots != 1 else ''}"
+            f"{', exclusive' if admission.exclusive else ''}",
+            quiet=quiet)
+    waited = False
+    wait_last = 0.0
+    wait_gap = progress.WAIT_REPEAT_S
+    while True:
+        state = _poll_with_retry(domain, ticket, admission)
+        if signals.number is not None and state.state in {
+                C.LeaseState.QUEUED, C.LeaseState.GRANTED}:
+            if scheduler.cancel_pending(domain, ticket, admission.owner):
+                return None
+            raise _problem("ownership-uncertain", "pending cancellation could not be confirmed")
+        if state.state is C.LeaseState.GRANTED:
+            grant = state.grant
+            break
+        if state.state is C.LeaseState.CANCELLED:
+            if state.problem is not None:
+                raise _admission_problem(state.problem)
+            raise _problem("queue-timeout", "admission did not complete", retryable=True)
+        if state.problem is not None and state.state is not C.LeaseState.QUEUED:
+            raise _admission_problem(state.problem)
+        if time.monotonic() >= admission.deadline:
+            raise _queue_deadline_problem()
+        elapsed = time.monotonic() - enqueued_at
+        if elapsed >= progress.WAIT_FIRST_S and (
+                not waited or elapsed - wait_last >= wait_gap):
+            first = not waited
+            if not first:
+                wait_gap = progress.next_wait_gap(wait_gap)
+            waited = True
+            wait_last = elapsed
+            in_use, limit, holders = _waiting_snapshot(domain, run_id)
+            free = (max(0, limit - in_use)
+                    if limit is not None else None)
+            # When enough slots are free, slots are not the reason: name
+            # what the run really waits for instead of "N of M free".
+            # The scheduler grants min(requested, max_slots): compare
+            # and show that, never an impossible request.
+            needed = (min(requested_slots, limit) if limit is not None
+                      else requested_slots)
+            blocker = (scheduler.admission_blocker(domain, run_id)
+                       if free is None or free >= needed else None)
+            progress.emit(progress.format_waiting(
+                needed=needed, free=free, limit=limit,
+                timeout_s=queue_timeout_s, holders=holders,
+                elapsed_s=None if first else elapsed,
+                position=state.position if verbose else None,
+                hint=first and progress.claim_hint(),
+                blocker=blocker), quiet=quiet)
+        time.sleep(min(C.SCHEDULER_POLL_S, max(0, admission.deadline - time.monotonic())))
+    if grant is None:
+        raise _problem("ownership-uncertain", "scheduler grant was incomplete")
+    return ticket, grant
 
 
 def _finalize_with_retry(action):
@@ -3879,8 +4034,6 @@ def _execute(domain: C.DomainPaths, config: C.Config,
         previous[signum] = signal.signal(signum, signals.handler)
     enqueued_at = time.monotonic()
     queue_s = None
-    ticket = None
-    grant = None
     report_binding = None
     full_lease_claimed = False
     verification_token = None
@@ -3947,65 +4100,15 @@ def _execute(domain: C.DomainPaths, config: C.Config,
             deadline=time.monotonic() + request.queue_timeout_s,
             fixture=domain.fixture,
         )
-        ticket = _enqueue_with_retry(domain, admission)
-        if request.verbose:
-            progress.emit(
-                f"ptest: -v admission: requested {requested_slots} "
-                f"slot{'s' if requested_slots != 1 else ''}"
-                f"{', exclusive' if exclusive_admission else ''}",
-                quiet=request.quiet)
-        waited = False
-        wait_last = 0.0
-        wait_gap = progress.WAIT_REPEAT_S
-        while True:
-            state = _poll_with_retry(domain, ticket, admission)
-            if signals.number is not None and state.state in {
-                    C.LeaseState.QUEUED, C.LeaseState.GRANTED}:
-                if scheduler.cancel_pending(domain, ticket, owner):
-                    return _finish(_export(domain, checkout, request, _cancel_result(
-                        run_id, checkout, request, plan, command,
-                        signals.number, time.monotonic() - enqueued_at)))
-                raise _problem("ownership-uncertain", "pending cancellation could not be confirmed")
-            if state.state is C.LeaseState.GRANTED:
-                grant = state.grant
-                break
-            if state.state is C.LeaseState.CANCELLED:
-                if state.problem is not None:
-                    raise _admission_problem(state.problem)
-                raise _problem("queue-timeout", "admission did not complete", retryable=True)
-            if state.problem is not None and state.state is not C.LeaseState.QUEUED:
-                raise _admission_problem(state.problem)
-            if time.monotonic() >= admission.deadline:
-                raise _queue_deadline_problem()
-            elapsed = time.monotonic() - enqueued_at
-            if elapsed >= progress.WAIT_FIRST_S and (
-                    not waited or elapsed - wait_last >= wait_gap):
-                first = not waited
-                if not first:
-                    wait_gap = progress.next_wait_gap(wait_gap)
-                waited = True
-                wait_last = elapsed
-                in_use, limit, holders = _waiting_snapshot(domain, run_id)
-                free = (max(0, limit - in_use)
-                        if limit is not None else None)
-                # When enough slots are free, slots are not the reason: name
-                # what the run really waits for instead of "N of M free".
-                # The scheduler grants min(requested, max_slots): compare
-                # and show that, never an impossible request.
-                needed = (min(requested_slots, limit) if limit is not None
-                          else requested_slots)
-                blocker = (scheduler.admission_blocker(domain, run_id)
-                           if free is None or free >= needed else None)
-                progress.emit(progress.format_waiting(
-                    needed=needed, free=free, limit=limit,
-                    timeout_s=request.queue_timeout_s, holders=holders,
-                    elapsed_s=None if first else elapsed,
-                    position=state.position if request.verbose else None,
-                    hint=first and progress.claim_hint(),
-                    blocker=blocker), quiet=request.quiet)
-            time.sleep(min(C.SCHEDULER_POLL_S, max(0, admission.deadline - time.monotonic())))
-        if grant is None:
-            raise _problem("ownership-uncertain", "scheduler grant was incomplete")
+        admitted = wait_for_grant(
+            domain, admission, queue_timeout_s=request.queue_timeout_s,
+            quiet=request.quiet, verbose=request.verbose, signals=signals,
+            waiting_since=enqueued_at)
+        if admitted is None:
+            return _finish(_export(domain, checkout, request, _cancel_result(
+                run_id, checkout, request, plan, command,
+                signals.number, time.monotonic() - enqueued_at)))
+        ticket, grant = admitted
         queue_s = time.monotonic() - enqueued_at
         if request.verbose:
             progress.emit(
@@ -4307,9 +4410,7 @@ def _execute(domain: C.DomainPaths, config: C.Config,
             frames.setup_facts is not None
             and (setup_raw != 0 or setup_problem is not None)
         )
-        raw = None if frames.facts is None else frames.facts["raw_exit_code"]
-        guard_problem = (None if frames.facts is None or frames.facts["problem"] is None
-                         else C.Problem(**frames.facts["problem"]))
+        raw, guard_problem = _attempt_facts(frames)
         stall_dumps_printed = 0
         if (signals.number is None and guard_problem is not None
                 and guard_problem.code in ("post-test-stall", "execution-timeout")
@@ -4323,24 +4424,17 @@ def _execute(domain: C.DomainPaths, config: C.Config,
             except Exception:
                 stall_dumps_printed = 0
         stopped_at_gate = frames.decision_reason is not None
-        continued_handoff = (
-            frames.ready is not None and frames.decision_sent
-            and frames.phase and frames.facts is not None)
+        continued_handoff, cancelled_handoff = _command_handoffs(frames)
         stopped_handoff = (
             stopped_at_gate and frames.ready is not None
             and frames.decision_sent and not frames.phase
             and frames.facts is None)
-        cancelled_handoff = (
-            frames.cancel_sent and frames.ready is not None
-            and not frames.phase and frames.facts is None)
         setup_handoff = (
             setup_failed and frames.setup_phase and frames.setup_facts is not None
             and not frames.phase and frames.draining and frames.eof)
-        protocol_valid = (
-            frames.invalid is None and frames.registered
-            and (continued_handoff or stopped_handoff or cancelled_handoff
-                 or setup_handoff)
-            and frames.draining and frames.eof)
+        protocol_valid = _handoff_valid(
+            frames, continued_handoff or stopped_handoff or cancelled_handoff
+            or setup_handoff)
         # Section F: the run label comes from the bridge-owned attempt
         # report consumed below, never from the static prediction above.
         reasons: tuple = ()
@@ -4371,20 +4465,14 @@ def _execute(domain: C.DomainPaths, config: C.Config,
                 incomplete = True
             raw = setup_raw
             guard_problem = setup_problem
-        elif guard_problem is not None:
-            if guard_problem.code == "missing-executable":
-                incomplete = incomplete or raw is not None
-                reasons += (_reason("missing-executable", "runner could not be launched"),)
-            else:
-                incomplete = True
-                message = guard_problem.message
-                if guard_problem.code == "post-test-stall":
-                    message = _stall_reason_message(message, stall_dumps_printed)
-                reasons += (_reason(guard_problem.code, message),)
-        elif ((raw is None and not stopped_at_gate)
-              or (raw_guard != 0 and signals.number is None)):
-            incomplete = True
-            reasons += (_reason("state-unavailable", "guard execution did not complete normally"),)
+        else:
+            failed, reason = _attempt_failure(
+                raw, raw_guard, guard_problem, signals.number,
+                stopped_at_gate=stopped_at_gate,
+                stall_dumps_printed=stall_dumps_printed)
+            if reason is not None:
+                incomplete = incomplete or failed
+                reasons += (reason,)
         status, final_code, origin, signal_number = _outcome(
             raw, signals.number, guard_problem, incomplete)
         if completed_stop and not incomplete:

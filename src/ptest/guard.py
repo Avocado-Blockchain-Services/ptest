@@ -84,6 +84,10 @@ class _State:
     spawned: bool = False
     dump_requested: bool = False
     external_cancel: bool = False
+    # Exclusive manifests only: live descendants outside the guard's group,
+    # keyed by pid, as psutil handles that pin each process's create time.
+    # None for every other run, whose cancel signals the guard's group alone.
+    others: dict | None = None
 
     def cancel(self, signum: int) -> None:
         # First cancellation wins, including signals reflected by our killpg.
@@ -423,17 +427,94 @@ def _group_needs_cleanup(identity, deadline_s: float | None = None) -> bool:
         _sleep(_GROUP_SCAN_RETRY_S)
 
 
+def _track_others(identity, others: dict) -> list:
+    """Add live descendants outside the guard's group; return the new ones.
+
+    Walks the guard's tree and, below it, every process already tracked: a
+    step whose parent died has left the guard's tree, but its own children
+    are still its children. Best effort and bounded; the scheduler's own
+    walk stays the arbiter of what escaped. The pgid read only classifies:
+    every signal goes through the psutil handle, which re-checks the
+    process's create time, never through a raw pid that may be recycled.
+    """
+    found = []
+    roots = [None, *others.values()]
+    for root in roots:
+        try:
+            if root is None:
+                root = psutil.Process(identity.pid)
+            children = root.children(recursive=True)
+        except (OSError, psutil.Error):
+            continue
+        for proc in children:
+            if proc.pid in others or len(others) >= _MAX_GROUP_SCAN:
+                continue
+            try:
+                if os.getpgid(proc.pid) == identity.pgid:
+                    continue
+            except OSError:
+                continue
+            others[proc.pid] = proc
+            found.append(proc)
+    return found
+
+
+def _signal_others(procs, signum: int) -> None:
+    for proc in procs:
+        try:
+            # is_running() re-checks the create time; send_signal then
+            # refuses a pid it has seen reused.
+            if proc.is_running():
+                proc.send_signal(signum)
+        except (OSError, psutil.Error):
+            continue
+
+
+def _others_alive(others: dict) -> bool:
+    for pid, proc in list(others.items()):
+        try:
+            if proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE:
+                return True
+        except psutil.NoSuchProcess:
+            pass
+        except (OSError, psutil.Error):
+            return True  # unobservable: keep waiting, then KILL at the grace
+        del others[pid]
+    return False
+
+
+def _kill_others(state: _State, identity) -> None:
+    """SIGKILL the tracked other-group descendants (exclusive only)."""
+    if state.others is not None:
+        _track_others(identity, state.others)
+        _signal_others(list(state.others.values()), signal.SIGKILL)
+
+
 def _cancel_and_reap(state: _State, control: _Control, identity) -> None:
+    signum = state.cancel_signal or signal.SIGTERM
     if state.grace_deadline is None:
         state.grace_deadline = time.monotonic() + CANCEL_GRACE_S
-        _signal_group(identity, state.cancel_signal or signal.SIGTERM)
+        if state.others is not None:
+            # Walk before the group signal: a step runner that dies on it
+            # takes its steps' sessions out of the guard's tree.
+            _track_others(identity, state.others)
+        _signal_group(identity, signum)
+        if state.others is not None:
+            _signal_others(list(state.others.values()), signum)
     while True:
+        if state.others is not None:
+            # A step started after the first walk gets the same signal.
+            _signal_others(_track_others(identity, state.others), signum)
         child_done = state.child is None or state.child.poll() is not None
-        if child_done and not _group_needs_cleanup(
-                identity, deadline_s=_REAP_SCAN_DEADLINE_S):
+        if (child_done
+                and not (state.others is not None
+                         and _others_alive(state.others))
+                and not _group_needs_cleanup(
+                    identity, deadline_s=_REAP_SCAN_DEADLINE_S)):
             return
         remaining = state.grace_deadline - time.monotonic()
         if remaining <= 0:
+            _kill_others(state, identity)
             _signal_group(identity, signal.SIGKILL)
             # Successful killpg includes us: there can be no later handoff.
             os._exit(_EXIT_PROTOCOL)
@@ -739,6 +820,8 @@ def run_guard(control_fd: int, manifest_fd: int, lease_fd: int = -1) -> int:
         manifest = _read_manifest(manifest_fd, state)
         os.close(manifest_fd)
         manifest_fd = -1
+        if manifest.exclusive:
+            state.others = {}
         if lease_fd >= 0:
             try:
                 leases.adopt_inherited(Path(manifest.domain.root),
@@ -809,7 +892,10 @@ def run_guard(control_fd: int, manifest_fd: int, lease_fd: int = -1) -> int:
             try:
                 _cancel_and_reap(state, control, identity)
             except Exception:
-                _signal_group(identity, signal.SIGKILL)
+                try:
+                    _kill_others(state, identity)
+                finally:
+                    _signal_group(identity, signal.SIGKILL)
         return _EXIT_PROTOCOL
     finally:
         for signum, handler in handlers.items():

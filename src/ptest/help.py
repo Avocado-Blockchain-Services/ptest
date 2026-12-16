@@ -34,6 +34,7 @@ Inspect and review:
   ptest update                    # install the latest release (see ptest help update)
   ptest release <run_id>          # free a stuck run's slots (see ptest help release)
   ptest optimize                  # guided cleanup of a slow suite; only the user starts it (see ptest help optimize)
+  ptest exclusive -- <command>    # run a command holding the whole machine (see ptest help exclusive)
 
 Local state:
   PTEST_STATE_DIR=/absolute/path  # config, coordination, history, review cache
@@ -46,7 +47,7 @@ Machine output:
   --json on init/register/where/status/history/plan/doctor/update; guide is text-only.
 
 Discover commands:
-  ptest help <topic>              # init register where status history plan doctor guide rules run agents uninstall update release optimize
+  ptest help <topic>              # init register where status history plan doctor guide rules run agents uninstall update release exclusive optimize
   ptest <inspection-command> --help  # e.g. ptest doctor --help
   ptest --help | -h               # this overview
 
@@ -508,6 +509,25 @@ or deletes a test; a person reviews the archive at the end. The agent follows
 each `ptest: next:` line and never runs --start itself. In a monorepo name the
 child first. `ptest guide optimize` prints the recipe for the agent."""
 
+_EXCLUSIVE = """ptest exclusive: run one command while it holds the whole machine.
+
+Syntax:
+  ptest exclusive [--queue-timeout S] [--timeout S] [-q] [-v] -- <command> [args...]
+
+Queues first-come-first-served for every slot, so nothing else managed by
+ptest runs beside the command. The command is the literal argv after `--`:
+no shell, no expansion, no ptest options. Run it inside a git checkout.
+Its output streams live and unchanged; ptest adds only the waiting line and
+errors, and records no run. Exit code is the command's own (128 + signal
+number if a signal killed it); ptest's own failures print one `ptest:` line
+first (2 bad command, 75 queue timeout). A ptest run or another exclusive
+started inside it is refused at once. Ctrl-C, SIGTERM or SIGHUP cancels
+while queued (130/143/129). While it runs, the signal reaches the command's
+process group (SIGHUP as SIGTERM) and the descendants that left it (a step
+started in its own session); what outlives the grace is killed. Under nohup
+SIGHUP stays ignored.
+For non-interactive commands only: it has no controlling terminal."""
+
 _TOPIC_TEXTS = {
     "init": _INIT,
     "register": _REGISTER,
@@ -523,6 +543,7 @@ _TOPIC_TEXTS = {
     "uninstall": _UNINSTALL,
     "update": _UPDATE,
     "release": _RELEASE,
+    "exclusive": _EXCLUSIVE,
     "optimize": _OPTIMIZE,
 }
 

@@ -496,6 +496,19 @@ Every run ends with exactly one final line, `ptest: next: <action> [command] · 
   A bare folder of tests with no package manifest uses the `python` on your
   `PATH`.
 
+### Holding the whole machine for one command
+
+```sh
+ptest exclusive -- make check      # queues for every slot, then runs it alone
+ptest exclusive --timeout 1800 -- ./scripts/gate
+```
+
+`ptest exclusive -- <command>` waits its turn in the same first-come queue as
+test runs, then runs the command with no other ptest work beside it. The
+command is the literal argv after `--` (no shell, no ptest options), its
+output streams live, and its exit code is yours. Run it inside a git checkout,
+for non-interactive commands only. `ptest help exclusive` has the details.
+
 ---
 
 ## pytest plugin compatibility
