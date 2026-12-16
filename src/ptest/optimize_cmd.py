@@ -138,9 +138,10 @@ def _changed_between(root: Path, base: str, head: str) -> frozenset[str] | None:
 
 def _problem_outcome(problem: C.Problem) -> optimize.Outcome:
     reason = render.terminal_text(problem.code)
+    action = K.TELL_USER if problem.code == "config-uncommitted" else K.FIX_COMMAND
     return optimize.Outcome(
-        lines=(render.terminal_text(problem),),
-        next=C.NextAction(action=K.FIX_COMMAND, command=None, reason=reason[:79]),
+        lines=(optimize.PREFIX + render.terminal_text(problem),),
+        next=C.NextAction(action=action, command=None, reason=reason[:79]),
         exit_code=2)
 
 
@@ -169,6 +170,8 @@ def _resolve(parsed, cwd: Path) -> _Project:
         config = resolution.config
         if config is None:
             raise _Stop(optimize.refuse("not-initialized"))
+        if config.runner.kind is not C.RunnerKind.PYTEST:
+            raise _Stop(optimize.refuse("not-pytest"))
         if child_name is not None:
             raise _Stop(optimize.refuse("child-not-allowed"))
         child_name = None

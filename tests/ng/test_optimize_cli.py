@@ -10,6 +10,7 @@ and .pipeline/design.md section 2.1.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import shutil
 import sys
@@ -19,11 +20,12 @@ from pathlib import Path
 import pytest
 
 import support
-from ptest import archive, cli, config as config_api
-from ptest import history, operations
+from ptest import archive, cli, config as config_api, contracts as C
+from ptest import history, operations, runners
 from ptest import optimize_coverage as cov
 from ptest import optimize_session as S
 from ptest import selection_store
+from ptest.adapters import pytest as pytest_adapter
 from ptest.history import TestTiming
 
 PROJECT_ID = "ab" * 16
@@ -423,6 +425,55 @@ def test_o17_3_kill_before_save_repeats_the_step(env, baseline, monkeypatch):
     assert _session(domain, root).phase == "prune"
 
 
+def _status_pair(lines):
+    action, command, reason = _next(lines)
+    return action, command
+
+
+@pytest.mark.parametrize("step", ["done-prune", "done-speed", "finish"])
+def test_o17_3_kill_before_save_on_every_other_transition(env, baseline, monkeypatch, step):
+    """O17.3: for prune->speed, speed->after and finish, a failure before the
+    final write leaves the phase and the next line; the next call completes
+    the step without a new full run."""
+    domain, root, call = env
+    if step == "done-prune":
+        _in_prune(env, baseline)
+        args, phase, done = ("--done", "prune"), "prune", "speed"
+        patched = (S, "save")
+    elif step == "done-speed":
+        _in_speed(env, baseline)
+        (root / "tests/test_a.py").write_text("def test_a():\n    assert 1\n")
+        support.git_commit_all(root, "speed")
+        args, phase, done = ("--done", "speed"), "speed", "after"
+        patched = (S, "save")
+    else:
+        d, _ = _in_after(env, baseline)
+        baseline["timings"] = _timings(("tests/test_a.py::test_slow", 1.0))
+        _measure_after(domain, root, d, {"src/a.py": ((1, 2),)})
+        args, phase, done = (), "after", None
+        patched = (S, "finish")
+    before_lines = call()[1] if step != "finish" else None
+    real = getattr(*patched)
+
+    def boom(*a, **k):
+        raise OSError("killed")
+
+    monkeypatch.setattr(*patched, boom)
+    code, _ = call(*args)
+    assert code == 2
+    assert _session(domain, root).phase == phase
+    monkeypatch.setattr(*patched, real)
+    if step != "finish":
+        assert _status_pair(call()[1]) == _status_pair(before_lines)
+    code, lines = call(*args)
+    assert code == 0, lines
+    if done is not None:
+        assert _session(domain, root).phase == done
+    else:
+        assert _session(domain, root) is None
+        assert _next(lines)[0] == "tell-user"
+
+
 @pytest.mark.parametrize("name, data", [
     ("session.json", b"{not json"),
     pytest.param("session.json", b"x" * (S.BOUNDS["session.json"] + 1), id="oversized"),
@@ -812,17 +863,16 @@ def test_o17_10_abort_in_every_phase_keeps_the_repository(env, baseline, phase):
 
 # --------------------------------------------- O15.1 / O15.2 negative contracts
 
-def test_o15_state_outside_the_session_directory_is_untouched(env, baseline):
-    """O15.2: around every ptest optimize call of a journey the state domain is
-    byte-identical outside checkouts/<id>/optimize/ (the directories leading to
-    it may appear); O15.1 the repository and .git too."""
-    domain, root, call = env
+def _audited(domain, root, call):
+    """Wrap ``call`` so every ptest optimize call proves O15.1 and O15.2: the
+    repository, its .git and the state domain outside the session directory
+    (leading directories may appear) are byte-identical around it."""
     checkout_id = _checkout(root).checkout_id
     own = f"checkouts/{checkout_id}/optimize"
     leading = {"checkouts", f"checkouts/{checkout_id}"}
 
     def state():
-        return {k: v for k, v in _tree(domain.root, skip=(own,)).items()
+        return {k: v for k, v in _tree(domain.root, skip=(own, root.name)).items()
                 if k not in leading}
 
     def around(*args):
@@ -831,6 +881,15 @@ def test_o15_state_outside_the_session_directory_is_untouched(env, baseline):
         assert (state(), _tree(root), _tree(root / ".git")) == before, args
         return result
 
+    around.state = state
+    return around
+
+
+def test_o15_state_outside_the_session_directory_is_untouched(env, baseline):
+    """O15.2: around every ptest optimize call of a journey the state domain is
+    byte-identical outside checkouts/<id>/optimize/; O15.1 the repository too."""
+    domain, root, call = env
+    around = _audited(domain, root, call)
     around()
     around("--start")
     d = _dir(domain, root)
@@ -984,7 +1043,7 @@ def real(case, monkeypatch, capsys):
     def call(*args):
         return _call(monkeypatch, capsys, domain, root, *args)
 
-    return domain, root, call
+    return domain, root, _audited(domain, root, call)
 
 
 def test_o17_journey_duplicate_archived_clean_finish(case, real):
@@ -995,6 +1054,8 @@ def test_o17_journey_duplicate_archived_clean_finish(case, real):
     assert call("--start")[0] == 0
     first = _run_full(case, domain, root, "--cov", "--again")
     assert first.code == 0, first.stderr.decode()
+    assert any(k.endswith("history.sqlite3") for k in call.state())  # not a vacuous snapshot
+    assert any(k.startswith("last-green/") for k in call.state())
     assert b"before measurement stored; phase prune started" in first.stderr
     assert "optimize session active" in first.next_line
     d = _dir(domain, root)
@@ -1004,6 +1065,13 @@ def test_o17_journey_duplicate_archived_clean_finish(case, real):
     code, out = call()
     assert code == 0 and _next(out)[0] == "continue"
     assert _session(domain, root).phase == "prune"
+    # a scoped run in phase prune carries no report token and no raw file
+    scoped = case.invoke(domain, root, "tests/test_a.py", timeout=60)
+    for exported in root.glob(f"{support.RESULT_EXPORT_PREFIX}*.json"):
+        exported.unlink()
+    assert scoped.code == 0, scoped.stderr.decode()
+    assert "optimize session active" in scoped.next_line
+    assert not list(d.glob("cov-*.json"))
 
     _archive_files(root, "test_copy")
     assert call("--done", "prune")[0] == 0
@@ -1015,9 +1083,10 @@ def test_o17_journey_duplicate_archived_clean_finish(case, real):
     assert b"after measurement stored" in after.stderr
     assert after.result["data"]["counts"]["passed"] == 2
     code, out = call()
-    assert code == 0
+    assert code == 0, support.git(root, "status", "--porcelain")
     assert _next(out) == ("tell-user", None,
-                          "optimize finished: review tests_archive/ARCHIVE.md")
+                          "optimize finished: review tests_archive/ARCHIVE.md"), (
+        support.git(root, "status", "--porcelain"), out)
     assert any("coverage: no covered line lost" in line for line in out)
     assert not (d / "session.json").exists() and (d / "mark.json").exists()
     # the next full run is an ordinary one again: no raw report, no session note
@@ -1121,3 +1190,123 @@ def test_o17_11_advice_line_is_wired_into_a_real_full_run(case, real, monkeypatc
     assert "slow tests" not in err
     assert cli.main(args[:2] + ("-q",) + args[2:]) == 0
     assert "slow tests" not in capsys.readouterr().err
+
+
+_VOLATILE = re.compile(r"[0-9a-f]{32,64}|\d{4}-\d\d-\d\dT[\d:.+-]+|\d+(?:\.\d+)?s\b|proj-\d+|domain-\d+")
+
+
+def _scrub(value):
+    if isinstance(value, dict):
+        return {k: _scrub(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scrub(v) for v in value]
+    if isinstance(value, float):
+        return 0.0
+    if isinstance(value, str):
+        return _VOLATILE.sub("X", value)
+    return value
+
+
+def test_o15_3_without_session_or_archive_a_run_is_unchanged(case, real, monkeypatch, capsys):
+    """O15.3: no session and no ARCHIVE.md -> stderr, exit code, next: line and
+    --result-json equal those of a run with the optimize hooks patched out."""
+    domain, root, _ = real
+    other_root = _real_project(case, domain)
+
+    def run(project):
+        monkeypatch.chdir(project)
+        out = project / "result.json"
+        code = cli.main(("--fixture-domain", str(domain.root), "--result-json", "result.json",
+                         "--full", "--cov", "--again"))
+        err = capsys.readouterr().err
+        assert out.exists(), err
+        data = json.loads(out.read_text())
+        out.unlink()
+        return code, _scrub(err.splitlines()), _scrub(data)
+
+    with_hooks = run(root)
+    monkeypatch.setattr("ptest.optimize_run.begin", lambda *a, **k: None)
+    without_hooks = run(other_root)
+    assert with_hooks[0] == 0
+    assert with_hooks == without_hooks
+
+
+def test_o5_4_proofs_do_not_see_the_session(case, real, monkeypatch):
+    """O5.4: coverage_proof, repr(RunnerConfig) and doctor --fix's plan are equal
+    with and without a session (the generated token never enters the config)."""
+    from ptest import doctor_fix, optimize_run
+    domain, root, call = real
+    resolution = config_api.resolve_config(root)
+    request = C.RunRequest(mode=C.Mode.FULL, coverage=True)
+    config = operations._coverage_config(resolution.config, request)
+
+    def facts():
+        return (pytest_adapter.coverage_proof(config), repr(config.runner),
+                doctor_fix.plan_all(root, config_api.resolve_config(root),
+                                    tree_drafts=False).change_count)
+
+    plain = facts()
+    call("--start")
+    ctx = optimize_run.begin(domain, resolution.config, request)
+    try:
+        assert pytest_adapter.GENERATED.get().coverage_json is not None
+        assert facts() == plain
+    finally:
+        optimize_run.end_controls(ctx)
+
+
+def test_o17_4_report_token_only_on_full_cov_runs_of_before_and_after(
+        case, real, monkeypatch, capsys):
+    """O5.3 / O17.4, read from the argv the adapter really builds: the json
+    report token is on `--full --cov` in phase before and after only; not on a
+    scoped run in prune, not in the run after the session, and the private
+    report file never survives a run."""
+    domain, root, call = real
+    seen = []
+    inner = runners.adapter_for(C.RunnerKind.PYTEST)
+
+    class Spy:
+        def __getattr__(self, name):
+            return getattr(inner, name)
+
+        def prepare(self, *a, **k):
+            prepared = inner.prepare(*a, **k)
+            seen.append(tuple(prepared.argv))
+            return prepared
+
+        def prepare_advanced(self, *a, **k):
+            prepared = inner.prepare_advanced(*a, **k)
+            seen.append(tuple(prepared.argv))
+            return prepared
+
+    monkeypatch.setitem(runners._REGISTRY, C.RunnerKind.PYTEST, Spy())
+    for name in _REAL_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(root)
+    prefix = ("--fixture-domain", str(domain.root))
+
+    def run(*args):
+        seen.clear()
+        assert cli.main(prefix + args) == 0
+        capsys.readouterr()
+        return [a for a in seen if any(t.startswith("--cov-report=json:") for t in a)]
+
+    def token_count(*args):
+        return len(run(*args))
+
+    assert token_count("--full", "--cov", "--again") == 0           # no session
+    call("--start")
+    d = _dir(domain, root)
+    assert token_count("--full", "--cov", "--again") == 1           # before
+    assert _session(domain, root).phase == "prune"
+    assert token_count("tests/test_a.py") == 0                      # scoped, prune
+    assert token_count("--full", "--cov", "--again") == 0           # full in prune
+    assert call("--done", "prune")[0] == 0
+    (root / "tests/test_a.py").write_text(_TESTS["tests/test_a.py"] + "\n")
+    support.git_commit_all(root, "speed")
+    assert call("--done", "speed")[0] == 0
+    assert token_count("--full", "--again") == 0                    # after, no --cov
+    assert token_count("--full", "--cov", "--again") == 1           # after
+    assert not list(d.glob("cov-*.json"))
+    assert call()[0] == 0 and _session(domain, root) is None
+    assert token_count("--full", "--cov", "--again") == 0           # session over

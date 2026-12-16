@@ -40,17 +40,22 @@ class RunContext:
     sink_token: contextvars.Token | None = None
     skipped: bool = False
     evidence: object = field(default=None, repr=False)
+    #: node id -> outcome of the selection ingest, used when there is no evidence
+    nodes: dict = field(default_factory=dict, repr=False)
 
 
 _SINK: contextvars.ContextVar[RunContext | None] = contextvars.ContextVar(
     "ptest_optimize_run", default=None)
 
 
-def note_evidence(evidence) -> None:
-    """Called by ``operations._execute`` with the run's authenticated evidence."""
+def note_evidence(evidence, sink: dict | None = None) -> None:
+    """Called by ``operations._execute`` with the run's authenticated evidence
+    and the selection ingest's node outcomes (the fallback for failed ids)."""
     ctx = _SINK.get()
     if ctx is not None:
         ctx.evidence = evidence
+        nodes = (sink or {}).get("nodes")
+        ctx.nodes = dict(nodes) if isinstance(nodes, dict) else {}
 
 
 # -------------------------------------------------------------------- begin
@@ -154,6 +159,8 @@ def _session(ctx: RunContext, result: C.RunResult, evidence) -> None:
     directory = ctx.directory
     tests = _tests(evidence)
     failed = [t.id for t in tests if t.outcome in (C.Outcome.FAILED, C.Outcome.ERROR)]
+    failed += [str(node) for node, outcome in ctx.nodes.items()
+               if outcome in ("failed", "error")]
     if failed and S.append_failed(directory, failed):
         with S.locked(directory):
             session = S.load(directory)

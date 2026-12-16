@@ -399,3 +399,14 @@ def test_o12_quiet_prints_nothing_but_lowers_the_mark(env, state, capsys):
     assert capsys.readouterr().err == ""
     d = S.directory(env.domain, env.checkout, create=False)
     assert d is None or S.read_mark(d) is None
+
+
+def test_o7_3_failed_ids_fall_back_to_the_selection_sink(env):
+    """O7.3: with no authenticated evidence (refused report, basic scoped run)
+    the failed node ids of the selection ingest's sink are recorded."""
+    d = env.session("prune")
+    ctx = env.begin(env.request(mode=C.Mode.SCOPED, argv=("tests",), coverage=False))
+    optimize_run.note_evidence(None, {"nodes": {"tests/test_a.py::test_a": "failed",
+                                                "tests/test_a.py::test_b": "passed"}})
+    _finish(ctx, env.result(status="failed"))
+    assert S.read_failed(d) == {"tests/test_a.py::test_a"}

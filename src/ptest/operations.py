@@ -4785,7 +4785,7 @@ def _execute(domain: C.DomainPaths, config: C.Config,
         result = replace(result, selection=_final_selection(
             request, plan, ambient, gate_report, pytest_run=native_pytest))
         if native_pytest:
-            optimize_run.note_evidence(native_evidence)
+            optimize_run.note_evidence(native_evidence, failure_sink)
             if native_evidence is not None:
                 collection_errors = native_evidence.collection_errors
             elif native_report is not None:
