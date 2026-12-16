@@ -239,3 +239,88 @@ def test_vitest_test_id_folds_whitespace_and_cuts():
     long_id = I.vitest_test_id("t.test.ts", ["x" * 2000])
     assert len(long_id) == I.ID_MAX_CHARS
     assert long_id.startswith("t.test.ts > ")
+
+
+# ------------------------------------------------------------------ jest ids
+
+J = I.JEST_RULES
+
+
+def test_jest_test_file_re_is_the_vitest_object():
+    assert I.JEST_TEST_FILE_RE is I.VITEST_TEST_FILE_RE
+
+
+@pytest.mark.parametrize("file_id", [
+    "tests/a.test.ts",
+    "src/b.spec.tsx",
+    "a.test.js",
+    "deep/nested/c.spec.mjs",
+    "a.test.mts",
+    "a.test.cts",
+    "a.test.cjs",
+    "a.test.jsx",
+])
+def test_jest_valid_file_ids(file_id):
+    assert J.runner == "jest"
+    assert J.row_id_problem(file_id) is None
+    assert J.valid_ref_id(file_id) is True
+    assert J.file_of(file_id) == file_id
+
+
+@pytest.mark.parametrize("file_id", [
+    "",
+    "x" * 1025,
+    "/tests/a.test.ts",
+    "tests\\a.test.ts",
+    "tests//a.test.ts",
+    "tests/./a.test.ts",
+    "tests/../a.test.ts",
+    "../a.test.ts",
+    "tests/a.ts",
+    "tests/a.test.ts.bak",
+    "tests/te st.test.ts",
+    "tests_archive/a.test.ts",
+    "tests_archive",
+    "node_modules/a.test.ts",
+    "node_modules",
+    "__tests__/helper.js",   # helper: test extension but no name pattern
+])
+def test_jest_invalid_file_ids(file_id):
+    assert J.row_id_problem(file_id) == "row id is not a safe test id"
+    assert J.valid_ref_id(file_id) is False
+
+
+def test_jest_row_holding_titles_names_the_runner():
+    assert J.row_id_problem("tests/a.test.ts > suite > case") == \
+        "row must be a test file for this runner"
+
+
+@pytest.mark.parametrize("rel, expected", [
+    # 29 forms
+    ("src/a.test.js", True),
+    ("src/a.spec.jsx", True),
+    ("src/a.test.ts", True),
+    ("src/a.spec.tsx", True),
+    # 30 forms
+    ("src/a.test.mjs", True),
+    ("src/a.test.cjs", True),
+    ("src/a.test.mts", True),
+    ("src/a.test.cts", True),
+    # __tests__ forms
+    ("__tests__/x.mjs", True),
+    ("src/__tests__/x.js", True),
+    ("src/__tests__/helper.ts", True),
+    ("__tests__/helper.js", True),
+    # not tests
+    ("__tests__/README.md", False),
+    ("src/helper.js", False),
+    ("src/a.ts", False),
+    ("", False),
+])
+def test_is_jest_test_path(rel, expected):
+    assert I.is_jest_test_path(rel) is expected
+
+
+def test_jest_test_id_matches_vitest():
+    assert I.jest_test_id("tests/a.test.ts", ["a  b\tc", "d\ne"]) == \
+        "tests/a.test.ts > a b c > d e"

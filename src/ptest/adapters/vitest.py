@@ -20,23 +20,27 @@ keeps the old exclusive command that reserves the whole machine.
 from __future__ import annotations
 
 import contextvars
-import json
 import os
 import re
-import stat
 from dataclasses import dataclass
 from pathlib import Path
 
 from ptest import contracts as C
+from .node_project import (
+    _Unknown,
+    _project_root,
+    _read_config,
+    _require_node_launcher,
+    _strip_comments,
+    major_of,
+    package_version,
+)
 
 VITEST_ENTRY = "node_modules/vitest/vitest.mjs"
 VITEST_EXCLUSIVE_NOTE = ("Vitest runs as one exclusive command (node node_modules/vitest/vitest.mjs run); "
                          "ptest does not own Vitest workers, selection or per-test results")
 VITEST_CAPPED_NOTE = ("ptest caps Vitest at the granted workers; "
                       "ptest does not own Vitest selection or per-test results")
-_VERSION_MAX_BYTES = 65536
-_VERSION_RE = re.compile(r"^(\d+)\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?$")
-_PACKAGE_RE = re.compile(r"^(@[A-Za-z0-9._-]+/)?[A-Za-z0-9._-]+$")
 _MIN_CAPPED_MAJOR = 3
 # Runner-arg controls through which a project owns Vitest's parallelism or
 # points at a config ptest cannot read.
@@ -44,7 +48,6 @@ _WORKER_CONTROLS = ("--maxWorkers", "--minWorkers", "--pool", "--poolOptions",
                     "--fileParallelism", "--no-file-parallelism", "--config",
                     "--workspace", "--project", "--root", "--browser")
 _SHORT_CONTROLS = ("-c", "-r")
-_CONFIG_MAX_BYTES = 256 * 1024
 _VITEST_CONFIGS = tuple(f"vitest.config.{ext}" for ext in ("ts", "mts", "cts", "js", "mjs", "cjs"))
 _VITE_CONFIGS = tuple(f"vite.config.{ext}" for ext in ("ts", "mts", "cts", "js", "mjs", "cjs"))
 _WORKSPACE_FILES = tuple(f"vitest.workspace.{ext}"
@@ -84,10 +87,6 @@ DECISION: contextvars.ContextVar = contextvars.ContextVar(
     "ptest_vitest_decision", default=_UNSET)
 
 
-class _Unknown(Exception):
-    """A worker setting ptest cannot read statically."""
-
-
 REPORT_ENV = "PTEST_VITEST_REPORT"
 ARCHIVE_EXCLUDE_TOKEN = "--exclude=tests_archive/**"
 
@@ -120,58 +119,13 @@ def _problem(code: str, message: str) -> C.Problem:
     return C.Problem(code=code, message=message, phase="execution")
 
 
-def _project_root(config: C.Config) -> Path:
-    if config.checkout is not None:
-        return config.checkout.root
-    if config.config_path is not None:
-        return config.config_path.parent
-    raise _problem("native-config-invalid", "Vitest configuration has no project root")
-
-
-def _require_node_launcher(launcher: tuple[str, ...]) -> None:
-    """Accept a direct ``node`` PATH lookup or exactly one absolute node path."""
-    if len(launcher) != 1:
-        raise _problem("native-config-invalid", "Vitest execution requires one direct Node launcher")
-    executable = launcher[0]
-    candidate = Path(executable)
-    if executable != "node" and not (candidate.is_absolute() and candidate.name in {"node", "node.exe"}):
-        raise _problem("native-config-invalid", "Vitest execution requires a direct Node launcher")
-
-
-def package_version(root: Path, package: str) -> str | None:
-    """Version string of the project-local ``package``, or None when unknown.
-
-    The package manifest itself must be a regular file (never a symlink) of
-    bounded size; a symlinked package directory (pnpm) is fine.
-    """
-    if (not isinstance(package, str) or not package or "\x00" in package
-            or _PACKAGE_RE.fullmatch(package) is None):
-        return None
-    if any(part in (".", "..") for part in package.split("/")):
-        return None
-    path = root / "node_modules" / package / "package.json"
-    try:
-        stamp = os.lstat(path)
-        if not stat.S_ISREG(stamp.st_mode) or stamp.st_size > _VERSION_MAX_BYTES:
-            return None
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(fd, "rb") as stream:
-            data = json.loads(stream.read(_VERSION_MAX_BYTES + 1).decode("utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
-        return None
-    version = data.get("version") if isinstance(data, dict) else None
-    return version if isinstance(version, str) else None
-
-
 def _installed_major(root: Path) -> int | None:
     """Major version of the project-local Vitest, or None when unknown.
 
     The package manifest itself must be a regular file (never a symlink) of
     bounded size; a symlinked package directory (pnpm) is fine.
     """
-    version = package_version(root, "vitest")
-    match = _VERSION_RE.match(version) if isinstance(version, str) else None
-    return int(match.group(1)) if match else None
+    return major_of(package_version(root, "vitest"))
 
 
 def _checked_path(value: object, *, what: str) -> str | None:
@@ -292,61 +246,6 @@ def _owns_workers(args: tuple[str, ...]) -> bool:
         token == short or (token.startswith(short) and len(token) > len(short)
                            and not token.startswith("--"))
         for token in args for short in _SHORT_CONTROLS)
-
-
-def _read_config(root: Path, name: str) -> str | None:
-    path = root / name
-    try:
-        stamp = os.lstat(path)
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise _Unknown(name) from exc
-    if not stat.S_ISREG(stamp.st_mode) or stamp.st_size > _CONFIG_MAX_BYTES:
-        raise _Unknown(name)
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(fd, "rb") as stream:
-            return stream.read(_CONFIG_MAX_BYTES + 1).decode("utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise _Unknown(name) from exc
-
-
-def _strip_comments(text: str) -> str:
-    """Drop JS comments outside string and template literals.
-
-    Globs such as ``'tests/*.test.js'`` hold ``/*`` and ``*/`` inside
-    strings; a comment regex would pair them and delete real settings in
-    between. Unterminated strings or comments (e.g. a regex literal holding
-    a quote) are unknown, never guessed.
-    """
-    out: list[str] = []
-    index, length = 0, len(text)
-    while index < length:
-        char = text[index]
-        if char in "'\"`":
-            end = index + 1
-            while end < length and text[end] != char:
-                end += 2 if text[end] == "\\" else 1
-            if end >= length:
-                raise _Unknown("unterminated string")
-            out.append(text[index:end + 1])
-            index = end + 1
-        elif text.startswith("//", index) and not (index and text[index - 1] == "\\"):
-            # A "//" right after a backslash ends a regex literal such as
-            # /^https?:\/\//; it is code, not a comment.
-            end = text.find("\n", index)
-            index = length if end < 0 else end
-        elif text.startswith("/*", index):
-            end = text.find("*/", index + 2)
-            if end < 0:
-                raise _Unknown("unterminated comment")
-            out.append(" ")
-            index = end + 2
-        else:
-            out.append(char)
-            index += 1
-    return "".join(out)
 
 
 def _imported_text(root: Path, source: str) -> str | None:

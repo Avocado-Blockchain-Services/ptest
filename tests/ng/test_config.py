@@ -1032,7 +1032,7 @@ def test_init_without_any_runner_says_what_to_do(tmp_path):
     _git_root(root)
     (root / "README.md").write_text("docs only\n", encoding="utf-8")
 
-    with pytest.raises(Problem, match="no pytest, vitest, go or cargo project found"):
+    with pytest.raises(Problem, match="no pytest, vitest, jest, go or cargo project found"):
         init_project(root, InitOptions(runner=None, dry_run=False, reveal_command=False))
 
 

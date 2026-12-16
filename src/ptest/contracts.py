@@ -27,7 +27,7 @@ from typing import Protocol
 
 from .checklist import CATALOG as _CHECKLIST_CATALOG
 
-PTEST_VERSION = "0.11.0"
+PTEST_VERSION = "0.12.0"
 SCHEMA_VERSION = 1
 PROTOCOL_VERSION = 1
 GUARD_PROTOCOL_VERSION = 2
@@ -60,6 +60,7 @@ class Problem(Exception):
 class RunnerKind(str, Enum):
     PYTEST = "pytest"
     VITEST = "vitest"
+    JEST = "jest"
     GO = "go"
     CARGO = "cargo"
     COMMAND = "command"
@@ -469,6 +470,10 @@ class RunnerConfig:
     # only admits; what counts as proof is unchanged, so it stays out of the
     # compatibility fingerprint like ``coverage_args``.
     reuse: bool = field(default=False, repr=False)
+    # Caller scope of one scoped jest run (J5): set only on ptest's private
+    # effective copy by operations; never parsed from .ptest.toml; out of repr
+    # (compatibility fingerprint) like coverage_requested.
+    scope_argv: tuple = field(default=(), repr=False)
 
     def __post_init__(self) -> None:
         kind = _check_enum("runner.kind", self.kind, RunnerKind)
@@ -477,7 +482,7 @@ class RunnerConfig:
         object.__setattr__(self, "args", _check_argv_tokens("runner.args", self.args, allow_empty=True))
         object.__setattr__(self, "full_args", _check_argv_tokens("runner.full_args", self.full_args, allow_empty=True))
         object.__setattr__(self, "test_roots", _as_str_tuple("runner.test_roots", self.test_roots))
-        if kind in (RunnerKind.PYTEST, RunnerKind.VITEST, RunnerKind.GO, RunnerKind.CARGO):
+        if kind in (RunnerKind.PYTEST, RunnerKind.VITEST, RunnerKind.JEST, RunnerKind.GO, RunnerKind.CARGO):
             if not self.test_roots:
                 raise ValueError("first-class profiles require nonempty test_roots")
         object.__setattr__(self, "workers", _check_int("runner.workers", self.workers, lo=1, hi=64))
@@ -496,13 +501,17 @@ class RunnerConfig:
             object.__setattr__(self, "stall_timeout_s", stall)
         object.__setattr__(self, "coverage_args", _check_argv_tokens(
             "runner.coverage_args", self.coverage_args, allow_empty=True))
-        if self.coverage_args and kind is not RunnerKind.PYTEST:
-            raise ValueError("runner.coverage_args is supported for pytest only")
+        if self.coverage_args and kind not in (RunnerKind.PYTEST, RunnerKind.JEST):
+            raise ValueError("runner.coverage_args is supported for pytest and jest only")
         _check_bool("runner.reuse", self.reuse)
         if self.reuse and kind is not RunnerKind.PYTEST:
             raise ValueError("runner.reuse is supported for pytest only")
         object.__setattr__(self, "coverage_requested", _check_bool(
             "runner.coverage_requested", self.coverage_requested))
+        object.__setattr__(self, "scope_argv", _check_argv_tokens(
+            "runner.scope_argv", self.scope_argv, allow_empty=True))
+        if self.scope_argv and kind is not RunnerKind.JEST:
+            raise ValueError("runner.scope_argv is supported for jest only")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1501,7 +1510,7 @@ SELECTION_T2_CODES = ("g-shared", "g-reach", "g-data", "b-static", "u-static")
 SELECTION_JSON_MAX_REASONS = 5
 SELECTION_JSON_MAX_REASON_PATHS = 3
 SELECTION_JSON_MAX_FILES = 50
-SELECTION_ENGINES = frozenset({"dynamic", "static", "vitest-changed"})
+SELECTION_ENGINES = frozenset({"dynamic", "static", "vitest-changed", "jest-changed"})
 SELECTION_FINGERPRINT_OUTCOMES = frozenset({"unchanged", "changed", "absent"})
 SELECTION_MAX_RUNS = 256
 SELECTION_MAX_SIGNATURES = 128
@@ -2054,7 +2063,7 @@ def _check_count(name: str, value: object, *, allow_none: bool = False) -> None:
 
 @dataclass(frozen=True, kw_only=True)
 class SelectionReport:
-    engine: str | None                 # "dynamic" | "static" | "vitest-changed" | None
+    engine: str | None                 # "dynamic" | "static" | "vitest-changed" | "jest-changed" | None
     iteration: bool
     run_now: int | None                # T1 test count; None when unknowable
     deferred: int | None               # T2 test count; None when unknowable
@@ -2074,7 +2083,7 @@ class SelectionReport:
 
     def __post_init__(self) -> None:
         if self.engine is not None and self.engine not in SELECTION_ENGINES:
-            raise ValueError("selection.engine must be dynamic, static or vitest-changed")
+            raise ValueError("selection.engine must be dynamic, static, vitest-changed or jest-changed")
         object.__setattr__(self, "iteration",
                            _check_bool("selection.iteration", self.iteration))
         _check_count("selection.run_now", self.run_now, allow_none=True)

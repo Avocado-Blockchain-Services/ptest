@@ -18,6 +18,7 @@ from pathlib import Path
 
 from . import contracts as C
 from . import executability as _executability
+from .adapters import jest as _jest_adapter
 from .adapters import pytest as _pytest_adapter
 from . import worktree as _worktree
 from .files import create_exclusive, read_regular
@@ -386,8 +387,17 @@ def _runner(data: object, root: Path) -> C.RunnerConfig:
     args = _argv(table.get("args", []), allow_empty=True)
     full_args = _argv(table.get("full_args", []), allow_empty=True)
     coverage_args = _argv(table.get("coverage_args", []), allow_empty=True)
-    if coverage_args and (kind is not C.RunnerKind.PYTEST
-                          or not _pytest_adapter.coverage_tokens_valid(coverage_args)):
+    if kind is C.RunnerKind.JEST:
+        problem = _jest_adapter.option_problem(tuple(args) + tuple(full_args))
+        if problem is not None:
+            raise _problem("invalid-config", problem)
+        if coverage_args:
+            coverage_problem = _jest_adapter.option_problem(
+                tuple(coverage_args), coverage=True)
+            if coverage_problem is not None:
+                raise _problem("invalid-config", coverage_problem)
+    elif coverage_args and (kind is not C.RunnerKind.PYTEST
+                            or not _pytest_adapter.coverage_tokens_valid(coverage_args)):
         _fail()
     _command_bound(launcher + args + full_args + coverage_args)
     reuse = table.get("reuse", False)
@@ -759,6 +769,7 @@ def _native_candidates(root: Path) -> tuple[C.RunnerKind, ...]:
             pass
     package = _native_file(root, "package.json")
     vitest_evidence = False
+    jest_evidence = False
     if package is not None:
         try:
             parsed = json.loads(package.decode("utf-8"))
@@ -768,6 +779,10 @@ def _native_candidates(root: Path) -> tuple[C.RunnerKind, ...]:
                     values = parsed.get(field)
                     if isinstance(values, dict) and "vitest" in values:
                         vitest_evidence = True
+                    if isinstance(values, dict) and "jest" in values:
+                        jest_evidence = True
+                if "jest" in parsed:
+                    jest_evidence = True
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
             pass
     for name in ("vitest.config.ts", "vitest.config.js", "vitest.config.mts",
@@ -777,6 +792,12 @@ def _native_candidates(root: Path) -> tuple[C.RunnerKind, ...]:
             break
     if vitest_evidence:
         found.append(C.RunnerKind.VITEST)
+    for name in _jest_adapter.JEST_CONFIGS:
+        if _native_present(root, name):
+            jest_evidence = True
+            break
+    if jest_evidence:
+        found.append(C.RunnerKind.JEST)
     if _native_present(root, "go.mod"):
         found.append(C.RunnerKind.GO)
     if _native_present(root, "Cargo.toml"):
@@ -1090,6 +1111,36 @@ def _pytest_venv_setup(root: Path) -> C.SetupConfig:
     )
 
 
+def jest_test_script_advice(project_root: Path, *, label: str = "package.json") -> str | None:
+    """Advise when a jest project's npm test script is not plain ``jest``.
+
+    Returns the init advisory line when ``package.json`` ``scripts.test``
+    exists and is not exactly ``"jest"``; otherwise None.
+    """
+    from ptest import render as _render
+
+    try:
+        raw = read_regular(project_root, "package.json", 1024 * 1024 + 1)
+    except C.Problem:
+        return None
+    if len(raw) > 1024 * 1024:
+        return None
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    scripts = parsed.get("scripts")
+    if not isinstance(scripts, dict):
+        return None
+    text = scripts.get("test")
+    if not isinstance(text, str) or text == "jest":
+        return None
+    return (f"ptest: init: {label} test script is \"{_render.terminal_text(text)[:120]}\"; "
+            "ptest runs jest directly: copy needed flags into [runner] args")
+
+
 def node_install_argv(root: Path) -> tuple[str, ...] | None:
     """The frozen install command of the package manager whose lockfile exists."""
     if _native_present(root, "pnpm-lock.yaml"):
@@ -1150,6 +1201,16 @@ def _fresh_config(root: Path, target: Path, kind: C.RunnerKind) -> C.Config:
                 argv=install, required_paths=("node_modules",),
                 network=True, lifecycle_scripts=True,
             )
+    elif kind is C.RunnerKind.JEST:
+        roots = ("tests",) if _directory_exists(root, "tests") else (".",)
+        launcher = ("node",)
+        setup = None
+        install = node_install_argv(root)
+        if install is not None:
+            setup = C.SetupConfig(
+                argv=install, required_paths=("node_modules",),
+                network=True, lifecycle_scripts=True,
+            )
     elif kind is C.RunnerKind.GO:
         roots = (".",)   # the Go adapter runs "." as every package (./...)
         launcher = ("go",)
@@ -1160,10 +1221,15 @@ def _fresh_config(root: Path, target: Path, kind: C.RunnerKind) -> C.Config:
         # lib, bin and integration-test targets; doctests stay out of the gate.
         args = ("--tests",)
         setup = None
+    fresh_full_args: tuple[str, ...] = ()
+    fresh_coverage_args: tuple[str, ...] = ()
+    if kind is C.RunnerKind.JEST:
+        fresh_full_args = ("--ci",)
+        fresh_coverage_args = ("--coverage",)
     config = C.Config(
         runner=C.RunnerConfig(
-            kind=kind, launcher=launcher, args=args, full_args=(),
-            test_roots=roots, workers=1,
+            kind=kind, launcher=launcher, args=args, full_args=fresh_full_args,
+            test_roots=roots, workers=1, coverage_args=fresh_coverage_args,
         ),
         setup=setup,
         resources=C.ResourceConfig(),
@@ -1181,6 +1247,7 @@ def _fresh_config(root: Path, target: Path, kind: C.RunnerKind) -> C.Config:
             non_input_outputs=(".venv",) if kind is C.RunnerKind.PYTEST
             and setup is not None else
             ("node_modules",) if kind is C.RunnerKind.VITEST else
+            ("node_modules", "coverage") if kind is C.RunnerKind.JEST else
             ("target",) if kind is C.RunnerKind.CARGO else (),
         ),
         project_id=secrets.token_hex(16), config_path=target,
@@ -1743,7 +1810,7 @@ def init_project(cwd: Path, options: C.InitOptions) -> C.InitResult:
         if not candidates:
             raise _problem(
                 "invalid-config",
-                "no pytest, vitest, go or cargo project found here or in its top-level "
+                "no pytest, vitest, jest, go or cargo project found here or in its top-level "
                 "folders: run ptest init --runner <kind> to set one up anyway")
         kind = candidates[0]
     config = _fresh_config(root, target, kind)

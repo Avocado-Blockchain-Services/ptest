@@ -14,6 +14,7 @@ import ast
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from dataclasses import replace as dataclasses_replace
 
 from . import contracts as C
 
@@ -30,7 +31,7 @@ _VITEST_LEFT_SLOW_SEP = " left-slow: "
 
 @dataclass(frozen=True, slots=True)
 class IdRules:
-    runner: str                                              # "pytest" | "vitest"
+    runner: str                                              # "pytest" | "vitest" | "jest"
     rows_are_files: bool                                     # vitest True (R10.1)
     file_of: Callable[[str], str]                            # test id -> project-relative file
     function_id: Callable[[str], str]                        # pytest: strip params; vitest: identity
@@ -221,3 +222,30 @@ def vitest_test_id(file: str, titles: Sequence[str]) -> str:
     space, joined with ``' > '``, cut to ``ID_MAX_CHARS`` characters."""
     folded = [re.sub(r"\s+", " ", title) for title in titles]
     return VITEST_SEPARATOR.join([file, *folded])[:ID_MAX_CHARS]
+
+
+# ------------------------------------------------------------------ jest (J12.1, J18.3, J21.1)
+
+JEST_TEST_FILE_RE = VITEST_TEST_FILE_RE          # the same compiled object (J12.1 name pattern)
+JEST_TEST_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs")
+
+
+def is_jest_test_path(rel: str) -> bool:
+    """J12.1: the name pattern on the base name, or a test extension file with a
+    ``__tests__`` directory segment above it. Pure string check, no filesystem."""
+    if not isinstance(rel, str) or not rel:
+        return False
+    base = rel.rsplit("/", 1)[-1]
+    if bool(JEST_TEST_FILE_RE.search(base)):
+        return True
+    if not any(base.endswith(ext) for ext in JEST_TEST_EXTENSIONS):
+        return False
+    segments = rel.split("/")[:-1]
+    return "__tests__" in segments
+
+
+JEST_RULES = dataclasses_replace(VITEST_RULES, runner="jest")   # rows = files matching the NAME pattern only (J21.1)
+
+
+def jest_test_id(file: str, titles: Sequence[str]) -> str:
+    return vitest_test_id(file, titles)          # J18.3

@@ -39,6 +39,7 @@
                     "enum": [
                       "pytest",
                       "vitest",
+                      "jest",
                       "go",
                       "cargo",
                       "command"
@@ -92,6 +93,7 @@
               "enum": [
                 "pytest",
                 "vitest",
+                "jest",
                 "go",
                 "cargo",
                 "command"
