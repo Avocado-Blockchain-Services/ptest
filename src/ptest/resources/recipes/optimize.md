@@ -22,9 +22,8 @@ ptest never edits or deletes a test, and a person reviews everything at the end.
    early; the archive and your commits stay.
 
 Never run `ptest --full` outside these lines during a session. Never change the test command, its
-arguments, the coverage settings, `.ptest.toml`, `pyproject.toml`, `pytest.ini`, `tox.ini`, `setup.cfg`
-or `.coveragerc` in a session (no new test dependency either): ptest compares before and after, and a
-changed yardstick makes them not comparable.
+arguments, coverage settings and config files in a session (no new test dependency either):
+ptest compares before and after, and a changed yardstick makes them not comparable.
 
 ## Prune
 
@@ -37,12 +36,14 @@ prune; after `--done prune` nothing more may be archived.
 - `covers-nothing-unique`: every line it covers is covered by a named test that stays.
 - `tests-removed-code`: the code the test checked no longer exists.
 - Never archive a test that failed in this session. Never archive to get a failure out of the way.
-- Never archive `conftest.py`, fixtures or helpers. Archive tests only.
-- Move with `git mv tests/a/test_x.py tests_archive/tests/a/test_x.py`; the path under `tests_archive/`
-  repeats the original path. Add one row per archived test (a file row archives every test in it).
+- Never archive `conftest.py` (pytest example), fixtures or helpers. Archive tests only.
+- Move with `git mv tests/a/test_x.py tests_archive/tests/a/test_x.py` (pytest example); the path under
+  `tests_archive/` repeats the original path. Add one row per archived test (a file row archives
+  every test in it).
 - To archive one test of a file that stays, cut the function out and paste it, with the imports it needs,
-  into the file at the same path under `tests_archive/`; its row names the function id.
-- Parameter variants are not rows: ids carry no `[...]` part.
+  into the file at the same path under `tests_archive/`; its row names the function id (pytest example;
+  vitest rows are whole files, see `## vitest`).
+- Parameter variants are not rows: ids carry no `[...]` part (pytest example).
 - Keep `tests_archive/ARCHIVE.md` in the exact shape of the template below. ptest refuses a row with no
   archived file, an archived test with no row, and a covering test that is not in the suite.
 - Archived tests are invisible to ptest: they are never run, selected or indexed.
@@ -59,12 +60,14 @@ test builds. Keep the assertions; never weaken a check to gain time.
 - One attempt per target. Faster means under 80% of its baseline time. If one rewrite does not get
   there, revert it and leave the test slow.
 - Record it under `## Left slow` as `- <test id> left-slow: <reason>`. Do not try again.
-- Run the single test through ptest (`ptest <file>::<test>`) to check it still passes.
+- Run the single test through ptest to check it still passes (pytest example: `ptest <file>::<test>`;
+  for vitest pass the file).
 - A target that is faster, archived with a row, or listed as left slow counts as handled.
 
 ## ARCHIVE.md template
 
 Create `tests_archive/ARCHIVE.md` in this shape. Rows and the `## Left slow` items are examples.
+The ids below are pytest examples; vitest rows are whole files (see `## vitest`).
 
 ```markdown
 # Archived tests
@@ -103,3 +106,14 @@ When the comparison names lost lines, ptest lists the archived tests that cover 
 At the end ptest says to review `tests_archive/ARCHIVE.md`. Give the user the row list, the
 `## Left slow` items and the before and after times. The user approves by deleting `tests_archive/` in one
 commit, or rejects a row by `git mv` of that test back. Do not delete the archive yourself.
+
+## vitest
+
+Rows are whole files: `git mv src/a/x.test.tsx tests_archive/src/a/x.test.tsx`, and move
+its `__snapshots__/x.test.tsx.snap` the same way. Reasons: `duplicate-of <file>` or
+`tests-removed-code`. There are no same-code groups: read before you archive; when unsure, keep the file.
+Run a target's file through ptest **before** editing it (the reference), then after. Speed-ups:
+fake timers instead of real waits and sleeps; build expensive read-only setup once (`beforeAll`,
+module scope) instead of per test; render the smallest tree that shows the behaviour; mock the network
+at the boundary, never call a real one; drop needless `waitFor` timeouts. Edit test files only: a
+shared setup file or helper that coverage measures is source. Never raise a timeout to pass.

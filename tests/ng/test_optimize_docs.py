@@ -81,7 +81,7 @@ def test_recipe_holds_the_loop_the_template_and_the_rules():
     outside = text.replace("```markdown\n" + TEMPLATE + "```", "")  # the template holds its own heading
     headings = [line for line in outside.splitlines() if line.startswith("## ")]
     assert headings == ["## The loop", "## Prune", "## Speed up", "## ARCHIVE.md template",
-                        "## Restore", "## Review"]
+                        "## Restore", "## Review", "## vitest"]
     assert "```markdown\n" + TEMPLATE + "```" in text
     for needle in ("duplicate-of", "covers-nothing-unique", "tests-removed-code", "left-slow:",
                    "git mv", "one attempt", "when unsure, keep the test", "--done prune",
@@ -96,6 +96,50 @@ def test_recipe_restore_reverts_the_speed_commit_for_unexplained_lines():
     assert "git revert" in restore
     assert "speed commit" in restore
     assert "git revert" in text.split("## Restore", 1)[0]
+
+
+def test_recipe_loop_is_runner_neutral():
+    # Oracle: spec 2026-12-16-ptest-optimize-runners.md R16.1: "The loop" names
+    # "the test command, its arguments, coverage settings and config files" and
+    # no pytest-only file.
+    text = RECIPE.read_text(encoding="utf-8")
+    loop = text.split("## The loop", 1)[1].split("## Prune", 1)[0]
+    flat = " ".join(loop.split())
+    assert "the test command, its arguments, coverage settings and config files" in flat
+    for pytest_only in ("pytest.ini", "tox.ini", "setup.cfg", ".coveragerc", "conftest.py"):
+        assert pytest_only not in loop, pytest_only
+
+
+def test_recipe_marks_pytest_examples():
+    # Oracle: spec R16.1: pytest paths in examples are marked as pytest examples.
+    text = RECIPE.read_text(encoding="utf-8")
+    assert text.count("pytest example") >= 3
+
+
+def test_recipe_vitest_section_is_short_and_complete():
+    # Oracle: spec R16.1: one vitest section of at most 25 lines with the R16.1 text.
+    text = RECIPE.read_text(encoding="utf-8")
+    section = text.split("\n## vitest\n", 1)[1]
+    assert "## " not in section  # last section
+    assert len(section.strip().splitlines()) <= 25
+    for needle in ("Rows are whole files",
+                   "git mv src/a/x.test.tsx tests_archive/src/a/x.test.tsx",
+                   "__snapshots__/x.test.tsx.snap",
+                   "duplicate-of <file>",
+                   "tests-removed-code",
+                   "There are no same-code groups",
+                   "read before you archive",
+                   "when unsure, keep the file",
+                   "before",
+                   "reference",
+                   "fake timers",
+                   "beforeAll",
+                   "render the smallest tree",
+                   "mock the network",
+                   "waitFor",
+                   "Edit test files only",
+                   "Never raise a timeout"):
+        assert needle in section, needle
 
 
 def test_recipe_does_not_tell_the_agent_to_start_a_session():
@@ -113,6 +157,15 @@ def test_help_optimize_documents_the_command(tmp_path, monkeypatch, capsys, need
     captured = capsys.readouterr()
     assert needle in captured.out
     assert captured.err == ""
+
+
+def test_help_optimize_names_supported_runners(tmp_path, monkeypatch, capsys):
+    # Oracle: spec 2026-12-16-ptest-optimize-runners.md R16.2.
+    monkeypatch.chdir(tmp_path)
+    assert main(("help", "optimize")) == 0
+    out = capsys.readouterr().out
+    assert "runners: pytest and vitest (vitest: whole test files only)" in out
+    assert capsys.readouterr().err == ""
 
 
 def test_help_overview_lists_optimize(tmp_path, monkeypatch, capsys):

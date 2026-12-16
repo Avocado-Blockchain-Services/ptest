@@ -507,7 +507,8 @@ then speed up the slowest tests, then measures again and compares covered
 lines. Archived tests are invisible to ptest and never run. ptest never edits
 or deletes a test; a person reviews the archive at the end. The agent follows
 each `ptest: next:` line and never runs --start itself. In a monorepo name the
-child first. `ptest guide optimize` prints the recipe for the agent."""
+child first. `ptest guide optimize` prints the recipe for the agent.
+runners: pytest and vitest (vitest: whole test files only)"""
 
 _EXCLUSIVE = """ptest exclusive: run one command while it holds the whole machine.
 

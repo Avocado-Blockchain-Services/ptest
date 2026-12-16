@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.11.0
+
+- `ptest optimize` supports vitest as well as pytest (`ptest help optimize`
+  says `runners: pytest and vitest`). On a vitest project rows are whole
+  test files: archive a file with `git mv` (its snapshots move the same
+  way), read before archiving (there are no same-code groups), and run a
+  target's file through ptest before editing it (the reference) and after.
+  Unsupported configs (projects, workspaces, custom reporters, stray
+  reporter or coverage flags) are refused with a plain message.
+- ptest ships one JavaScript reporter (`resources/vitest/*.mjs` package
+  data): a vitest session copies it into its session directory, and it only
+  writes that run's timing report.
+- The optimize recipe is runner-neutral (`ptest guide optimize`); a short
+  `## vitest` section holds the vitest-only rules. No guide change.
+
 ## 0.10.0
 
 - `ptest optimize`: a guided cleanup of a slow suite, started only by the
