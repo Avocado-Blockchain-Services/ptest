@@ -348,6 +348,8 @@ def finished(*, outcome: str, summary: Summary) -> Outcome:
     if outcome == "clean":
         reason = ("optimize finished: review tests_archive/ARCHIVE.md" if summary.archived
                   else "optimize finished: nothing archived, review the commits")
+    elif outcome == "lost-lines" and not summary.restore:
+        reason = "optimize finished: lost lines no archived test explains (often race branches)"
     else:
         reason = _FINISHED[outcome]
     if outcome == "clean":

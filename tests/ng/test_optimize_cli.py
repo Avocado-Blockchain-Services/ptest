@@ -762,8 +762,9 @@ def test_after_lost_line_names_the_archived_test_and_restore_round(env, baseline
     _measure_after(domain, root, d, {"src/a.py": ((1, 1),)}, runs=2)
     code, lines = call()
     assert code == 0
-    assert _next(lines) == ("tell-user", None,
-                            "optimize finished: lines still lost, restore the listed tests")
+    # every listed test is back, so nothing is left to restore (smoke finding)
+    assert _next(lines) == ("tell-user", None, "optimize finished: lost lines no archived "
+                            "test explains (often race branches)")
     assert any("src/a.py:2" in line for line in lines)
     assert S.read_last(d)["outcome"] == "lost-lines"
 

@@ -152,8 +152,14 @@ def test_finished_rows():
         "optimize finished: nothing archived, review the commits", 0)
     row(O.finished(outcome="nothing-changed", summary=summary()), K.TELL_USER, None,
         "optimize finished: nothing changed", 0)
+    row(O.finished(outcome="lost-lines", summary=summary(lost=("a.py:1-2",),
+                                                         restore=("t/test_a.py::t",))),
+        K.TELL_USER, None, "optimize finished: lines still lost, restore the listed tests", 0)
+    # Smoke finding: with nothing to restore, the lines are ones no archived
+    # test explains (race branches on ptest's own suite); never "restore".
     row(O.finished(outcome="lost-lines", summary=summary(lost=("a.py:1-2",))), K.TELL_USER,
-        None, "optimize finished: lines still lost, restore the listed tests", 0)
+        None, "optimize finished: lost lines no archived test explains (often race branches)",
+        0)
     row(O.finished(outcome="after-runs-exhausted", summary=summary()), K.TELL_USER, None,
         "optimize finished: 3 after runs without a clean comparison", 0)
     assert "coverage: no covered line lost" in "\n".join(
