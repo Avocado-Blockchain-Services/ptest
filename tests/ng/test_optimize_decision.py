@@ -115,7 +115,8 @@ def test_abort_without_session():
 
 
 @pytest.mark.parametrize("code, kw, action, reason", [
-    ("not-pytest", {}, K.FIX_COMMAND, "optimize supports pytest only"),
+    ("not-pytest", {"detail": "command"}, K.FIX_COMMAND,
+     "optimize supports pytest and vitest (this project runs command)"),
     ("needs-child", {"detail": "api web"}, K.FIX_COMMAND, "optimize needs one child: api web"),
     ("unknown-child", {}, K.FIX_COMMAND, "optimize: unknown child"),
     ("child-not-allowed", {}, K.FIX_COMMAND, "optimize takes no child here"),
@@ -212,6 +213,17 @@ def test_left_slow_is_closed_in_the_speed_count():
     rows = target_rows("left-slow", "archived", "gone", "faster", "open")
     assert O.speed(child=None, seconds_left=60, rows=rows, worklist_path="/w").next.reason \
         == "speed: 1 of 5 targets left, 1 min left"
+
+
+def test_needs_reference_stays_open_in_the_speed_count():
+    """R11.3: a target with no reference shows needs reference and stays
+    open, so with time left the phase continues instead of ending speed."""
+    rows = [O.TargetRow("t/test_a.py::t", 5.0, None, "needs reference")]
+    out = O.speed(child=None, seconds_left=60, rows=rows, worklist_path="/w",
+                  scoped_reference=True)
+    assert out.next.action is K.CONTINUE
+    assert out.next.reason == "speed: 1 of 1 targets left, 1 min left"
+    assert "1 of 1 targets open" in "\n".join(out.lines)
 
 
 def test_commands_and_hostile_children():

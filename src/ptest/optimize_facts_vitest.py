@@ -5,12 +5,12 @@ project's vitest setup (R5), per-test times and per-file overhead over the
 ptest reporter's JSON document (R6, R6.7), covered lines over
 ``coverage-final.json`` (R7), and the R13 yardstick.
 
-Only the pre-existing adapter readers are used (``_installed_major``,
-``_read_config``, ``_strip_comments``, ``_Unknown``, the config name tuples);
-none of the generated-controls names is imported, so this module never
-depends on the adapter's new values. ``controls`` returns this module's own
-frozen ``SessionControls``; the session flow maps it onto the adapter value.
-``controls``, ``discard``, ``collect`` and ``store_times`` never raise.
+This facts module is the only optimize module besides
+``optimize_facts_pytest`` that imports the adapter: it uses the pre-existing
+adapter readers (``_installed_major``, ``_read_config``, ``_strip_comments``,
+``_Unknown``, the config name tuples) and builds the adapter's
+``GeneratedControls`` itself in ``controls`` (R1.2). ``controls``,
+``discard``, ``collect`` and ``store_times`` never raise.
 """
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ import json
 import os
 import re
 import stat
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from collections.abc import Mapping
@@ -53,21 +52,6 @@ _RUNNER_FLAG_NAMES = frozenset({
     "--reporter", "--outputFile", "--coverage", "--config", "--root",
     "--project", "--workspace",
 })
-
-
-@dataclass(frozen=True, slots=True)
-class SessionControls:
-    """ptest-generated vitest controls of one optimize run (T3's own value).
-
-    The session flow maps this onto the adapter's ``GeneratedControls``;
-    this module never imports the adapter's new names.
-    """
-
-    exclude_archive: bool = False
-    reporter_path: str | None = None
-    report_path: str | None = None
-    coverage_dir: str | None = None
-    provider: str | None = None
 
 
 # ------------------------------------------------------------- R5: versions
@@ -263,8 +247,10 @@ def _controls(request: F.ControlRequest) -> F.Controls | None:
         if session_dir is None:
             if not exclude:
                 return None
-            return F.Controls(var=None, value=SessionControls(exclude_archive=True),
-                              report=None, raw=None, measuring=False)
+            return F.Controls(
+                var=vitest_adapter.GENERATED,
+                value=vitest_adapter.GeneratedControls(exclude_archive=True),
+                report=None, raw=None, measuring=False)
         reporter_path: str | None = None
         report_path: str | None = None
         try:
@@ -287,12 +273,18 @@ def _controls(request: F.ControlRequest) -> F.Controls | None:
                     coverage_dir, provider = None, None
         if reporter_path is None and report_path is None and not exclude:
             return None
+        # R1.2: this facts module builds the adapter's GeneratedControls
+        # itself; optimize_run never imports an adapter.
+        session = (str(session_dir)
+                   if (reporter_path is not None or report_path is not None
+                       or coverage_dir is not None)
+                   else None)
         return F.Controls(
-            var=None,
-            value=SessionControls(
-                exclude_archive=exclude, reporter_path=reporter_path,
-                report_path=report_path, coverage_dir=coverage_dir,
-                provider=provider),
+            var=vitest_adapter.GENERATED,
+            value=vitest_adapter.GeneratedControls(
+                session_dir=session, exclude_archive=exclude,
+                reporter_path=reporter_path, report_path=report_path,
+                coverage_dir=coverage_dir, provider=provider),
             report=Path(report_path) if report_path is not None else None,
             raw=Path(coverage_dir) if coverage_dir is not None else None,
             measuring=coverage_dir is not None)

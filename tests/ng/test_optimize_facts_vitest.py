@@ -21,6 +21,7 @@ from ptest import optimize_facts as F
 from ptest import optimize_facts_vitest as V
 from ptest import optimize_ids as I
 from ptest import optimize_session as S
+from ptest.adapters import vitest as vitest_adapter
 
 FACTS = V.FACTS
 FIXTURES = Path(__file__).parent / "fixtures" / "optimize_vitest"
@@ -225,8 +226,9 @@ def _write_report(root: Path, name="times-abc.json") -> Path:
 
 def _collect(*, root, report, coverage=None, measuring=False):
     controls = F.Controls(
-        var=None,
-        value=V.SessionControls(report_path=str(report) if report else None),
+        var=vitest_adapter.GENERATED,
+        value=vitest_adapter.GeneratedControls(
+            report_path=str(report) if report else None),
         report=report, raw=coverage, measuring=measuring)
     output = F.RunOutput(
         config=_config(), request=_request(), result=object(),
@@ -584,7 +586,8 @@ def test_controls_without_session_need_the_archive(tmp_path):
         _config(), _request(), tmp_path, None, None))
     assert controls is not None and controls.measuring is False
     assert controls.report is None and controls.raw is None
-    assert isinstance(controls.value, V.SessionControls)
+    assert controls.var is vitest_adapter.GENERATED
+    assert isinstance(controls.value, vitest_adapter.GeneratedControls)
     assert controls.value.exclude_archive is True
 
 
@@ -597,6 +600,7 @@ def test_controls_session_adds_the_reporter(tmp_path):
         tmp_path, session_dir, "speed"))
     assert scoped is not None and scoped.measuring is False
     assert scoped.report is not None and scoped.raw is None
+    assert scoped.var is vitest_adapter.GENERATED
     assert scoped.value.provider is None
     assert Path(scoped.value.reporter_path or "").name == S.REPORTER_COPY
     full = FACTS.controls(F.ControlRequest(

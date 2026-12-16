@@ -125,6 +125,14 @@ def format_coverage_unavailable(*, child: str | None, runner: str,
             f"add [runner] coverage_args to {config_path}")
 
 
+def format_session_coverage_measuring(*, child: str | None = None,
+                                      color: bool = False) -> str:
+    """A run whose generated tokens measure session coverage (spec R4.5)."""
+    who = f" {_project(child, color=color)} ·" if child else ""
+    return (f"{_prefix(color=color)}{who} optimize: measuring coverage "
+            f"for the session (thresholds off)")
+
+
 def format_waiting(*, needed: int, free: int | None, limit: int | None,
                    timeout_s: float, holders: str = "",
                    elapsed_s: float | None = None,

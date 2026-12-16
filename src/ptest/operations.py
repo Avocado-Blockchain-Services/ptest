@@ -128,6 +128,14 @@ def estimate_test_count(config: C.Config, root: Path,
     roots = tuple(config.runner.test_roots or ())
     if not roots:
         return None
+    hidden_archive = False
+    if kind is C.RunnerKind.VITEST:
+        try:
+            from . import archive
+            hidden_archive = archive.ignore_dir(root, config) is not None
+        except Exception:
+            hidden_archive = False
+    archive_root = root / "tests_archive"
     total = 0
     scanned = False
     seen = 0
@@ -142,12 +150,17 @@ def estimate_test_count(config: C.Config, root: Path,
         scanned = True
         for current, dirs, files in os.walk(base, followlinks=False):
             dirs[:] = [entry for entry in dirs if not entry.startswith(".")]
+            if hidden_archive:
+                dirs[:] = [entry for entry in dirs
+                           if Path(current) / entry != archive_root]
             for filename in files:
                 if seen >= _ESTIMATE_MAX_FILES:
                     break
                 if not filename.endswith(suffixes):
                     continue
                 path = Path(current) / filename
+                if hidden_archive and archive_root in path.parents:
+                    continue
                 try:
                     if not path.is_file() or path.stat().st_size > _ESTIMATE_MAX_FILE_BYTES:
                         continue
@@ -2947,7 +2960,13 @@ def _emit_start(*, checkout: C.CheckoutIdentity, config: C.Config,
     project = render.terminal_text(checkout.root.name)
     measured = pytest_adapter.measures_coverage(
         _coverage_config(config, request), plan.execution)
-    if request.coverage and not measured:
+    if vitest_adapter.measures_session_coverage(config, plan.execution):
+        child = _monorepo_child(config)
+        progress.emit(progress.format_session_coverage_measuring(
+            child=(None if child is None
+                   else render.terminal_text(child.declaration)),
+            color=sys.stderr.isatty()), quiet=request.quiet)
+    elif request.coverage and not measured:
         child = _monorepo_child(config)
         progress.emit(progress.format_coverage_unavailable(
             child=None if child is None else render.terminal_text(child.declaration),

@@ -29,7 +29,9 @@ GROUP_MEMBERS_SHOWN = 50
 MARKDOWN_MAX_BYTES = 2 * 1024 * 1024
 
 NO_DEPENDENCY_DATA = "no dependency data: run ptest --full once with selection recording"
+NO_SAME_CODE_GROUPS = "no same-code groups for this runner: archive only by reading"
 _TRUNCATED = "truncated: the output limit was reached, later rows are left out"
+FILE_OVERHEAD_FLOOR_S = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +70,7 @@ class Worklist:
     groups: tuple[PruneGroup, ...]
     targets: tuple[SpeedTarget, ...]
     clusters: tuple[Cluster, ...]
+    deps_capable: bool = True
 
 
 def _file_of(nodeid: str) -> str:
@@ -81,16 +84,20 @@ def _folder_of(file: str) -> str:
 def build(
     timings: Sequence[TestTiming],
     deps: Mapping[str, TestDependencies] | None,
+    *,
+    files: Sequence = (),
+    deps_capable: bool = True,
 ) -> Worklist:
     ordered = sorted(timings, key=lambda t: (t.test_id, t.file))
     serial_s = math.fsum(t.total_s for t in ordered)
     reducible_s = math.fsum(C.optimize_reducible_s(t.total_s) for t in ordered)
     groups = _groups(ordered, deps) if deps is not None else ()
-    targets = _targets(ordered, reducible_s)
+    targets = _targets(ordered, reducible_s, files=files)
     return Worklist(
         tests=len(ordered), serial_s=serial_s, reducible_s=reducible_s,
         deps_available=deps is not None, groups=groups, targets=targets,
-        clusters=_clusters(ordered, groups, targets))
+        clusters=_clusters(ordered, groups, targets),
+        deps_capable=deps_capable)
 
 
 def _groups(
@@ -132,8 +139,27 @@ def _groups(
     return tuple(found_groups[:GROUP_CAP])
 
 
+def _file_targets(files: Sequence) -> list[SpeedTarget]:
+    """One target per slow file: the id is the file, the time its wall time."""
+    found: list[SpeedTarget] = []
+    for overhead in files:
+        try:
+            wall_s = float(overhead.overhead_s) + float(overhead.tests_s)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if overhead.overhead_s < FILE_OVERHEAD_FLOOR_S:
+            continue
+        found.append(SpeedTarget(
+            test_id=overhead.file, file=overhead.file,
+            setup_s=overhead.overhead_s, call_s=overhead.tests_s,
+            teardown_s=0.0, total_s=wall_s,
+            reducible_s=C.optimize_reducible_s(wall_s)))
+    return found
+
+
 def _targets(
     timings: Sequence[TestTiming], suite_reducible_s: float,
+    *, files: Sequence = (),
 ) -> tuple[SpeedTarget, ...]:
     slow = sorted(
         (SpeedTarget(
@@ -150,6 +176,10 @@ def _targets(
             break
         chosen.append(target)
         held += target.reducible_s
+    if files:
+        merged = sorted((*chosen, *_file_targets(files)),
+                        key=lambda s: (-s.reducible_s, s.test_id))
+        return tuple(merged[:C.OPTIMIZE_TARGET_CAP])
     return tuple(chosen[:C.OPTIMIZE_TARGET_CAP])
 
 
@@ -249,7 +279,8 @@ def render_markdown(worklist: Worklist) -> str:
     add("## Prune candidates")
     add("")
     if not worklist.deps_available:
-        add(NO_DEPENDENCY_DATA)
+        add(NO_SAME_CODE_GROUPS if not worklist.deps_capable
+            else NO_DEPENDENCY_DATA)
     elif not worklist.groups:
         add("no group of tests with identical dependencies was found")
     else:

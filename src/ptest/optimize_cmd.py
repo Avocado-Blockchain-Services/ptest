@@ -21,18 +21,16 @@ from pathlib import Path
 from . import archive, config as config_api, files, history, monorepo
 from . import contracts as C
 from . import next_action, optimize, optimize_coverage as cov
+from . import optimize_facts as F
 from . import optimize_session as S
 from . import optimize_worklist, platform, render, selection_store
-from .adapters import pytest as pytest_adapter
 
 K = C.NextActionKind
 _GIT_TIMEOUT_S = 10
 _HEX = re.compile(r"[0-9a-f]{7,64}")
 _SOURCE_MAX_BYTES = 4 * 1024 * 1024
-_CONFIG_FILE_MAX_BYTES = 1024 * 1024
-_CONFIG_FILES = (".ptest.toml", "pyproject.toml", "pytest.ini", "tox.ini",
-                 "setup.cfg", ".coveragerc")
-_JSON_REPORT_FILES = ("pyproject.toml", "pytest.ini", "tox.ini", "setup.cfg")
+_COVERS_NOTHING_UNIQUE_REASON = "covers-nothing-unique"
+_NO_DEPS_REASON = "row reason needs dependency data"
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,14 +190,16 @@ def _resolve(parsed, cwd: Path) -> _Project:
         config = resolution.config
         if config is None:
             raise _Stop(optimize.refuse("not-initialized"))
-        if config.runner.kind is not C.RunnerKind.PYTEST:
-            raise _Stop(optimize.refuse("not-pytest"))
+        if F.facts_for(config.runner.kind) is None:
+            raise _Stop(optimize.refuse(
+                "not-pytest", detail=config.runner.kind.value))
         if child_name is not None:
             raise _Stop(optimize.refuse("child-not-allowed"))
         child_name = None
         run_seconds = (_last_full_seconds(domain, config),)
-    if config.runner.kind is not C.RunnerKind.PYTEST:
-        raise _Stop(optimize.refuse("not-pytest"))
+    if F.facts_for(config.runner.kind) is None:
+        raise _Stop(optimize.refuse(
+            "not-pytest", detail=config.runner.kind.value))
     checkout = _checkout(config)
     return _Project(config=config, root=Path(checkout.root), child=child_name,
                     domain=domain, checkout=checkout, run_seconds=run_seconds)
@@ -208,6 +208,15 @@ def _resolve(parsed, cwd: Path) -> _Project:
 def _checkout(config: C.Config) -> C.CheckoutIdentity:
     from . import operations
     return operations._checkout(config)
+
+
+def _facts(project: _Project) -> F.RunnerFacts:
+    """The runner facts of this project; None is refused in ``_resolve``."""
+    facts = F.facts_for(project.config.runner.kind)
+    if facts is None:  # pragma: no cover - refused before any use
+        raise _Stop(optimize.refuse(
+            "not-pytest", detail=project.config.runner.kind.value))
+    return facts
 
 
 def _last_full_seconds(domain: C.DomainPaths, config: C.Config) -> float | None:
@@ -248,6 +257,10 @@ def _run(parsed, cwd: Path) -> optimize.Outcome:
             raise problem
     if error == "path-collision" and session is None:
         return optimize.refuse("path-collision")
+    if session is not None and session.runner != project.config.runner.kind.value:
+        return optimize.runner_mismatch(
+            stored=session.runner, current=project.config.runner.kind.value,
+            action=action is not None)
     if session is None:
         return _no_session(parsed, project, directory)
     if action == "start":
@@ -271,61 +284,28 @@ def _no_session(parsed, project: _Project, directory: Path | None) -> optimize.O
     return _start(parsed, project)
 
 
-def _read_config_files(root: Path) -> dict[str, bytes]:
-    found: dict[str, bytes] = {}
-    for name in _CONFIG_FILES:
-        try:
-            os.lstat(root / name)
-            found[name] = files.read_regular(root, name, _CONFIG_FILE_MAX_BYTES + 1)
-        except (OSError, C.Problem):
-            continue
-    return found
-
-
-def _yardstick(project: _Project, found: dict[str, bytes]) -> dict[str, str]:
-    runner = project.config.runner
-    return S.yardstick_parts(
-        launcher=list(runner.launcher), args=list(runner.args),
-        full_args=list(runner.full_args), coverage_args=list(runner.coverage_args),
-        test_roots=list(runner.test_roots), files=found)
-
-
-def _coverage_measured(config: C.Config) -> bool:
-    runner = config.runner
-    if pytest_adapter.qualified_profile(config) is None:
-        return False
-    requested = replace(config, runner=replace(runner, coverage_requested=True))
-    return pytest_adapter.measures_coverage(requested, "full")
-
-
-def _addopts_declare_json(found: dict[str, bytes]) -> bool:
-    for name in _JSON_REPORT_FILES:
-        text = found.get(name)
-        if text is not None and S.declares_json_report(
-                text.decode("utf-8", "replace")):
-            return True
-    return False
-
-
 def _start(parsed, project: _Project) -> optimize.Outcome:
+    facts = _facts(project)
     root = project.root
     if archive.archive_exists(root):
         return optimize.refuse("archive-exists")
-    if not _coverage_measured(project.config):
-        return optimize.refuse("no-coverage")
-    if "." in project.config.runner.test_roots:
-        return optimize.refuse("dot-root")
-    found = _read_config_files(root)
-    if _addopts_declare_json(found):
-        return optimize.refuse("addopts-json")
+    refusal = facts.start_refusal(project.config, root)
+    if refusal is not None:
+        return optimize.refuse(refusal)
     budget = (parsed.optimize_budget_h if parsed.optimize_budget_h is not None
               else S.DEFAULT_BUDGET_H)
     directory = _directory(project, create=True)
     S.sweep_raw_reports(directory)
     S.create(directory, now=time.time(), budget_h=budget,
-             yardstick=_yardstick(project, found), child=project.child)
+             yardstick=facts.yardstick(project.config, root), child=project.child,
+             runner=project.config.runner.kind.value,
+             deps=facts.capabilities.deps)
     session = S.load(directory)
-    return _before_status(project, directory, session)
+    outcome = _before_status(project, directory, session)
+    if facts.start_notes:
+        notes = tuple(optimize.PREFIX + note for note in facts.start_notes)
+        outcome = replace(outcome, lines=outcome.lines + notes)
+    return outcome
 
 
 # -------------------------------------------------------------- with session
@@ -374,19 +354,29 @@ def advance_before(domain: C.DomainPaths, config: C.Config, directory: Path,
         current = S.load(directory)
         if current is None or current.phase != "before":
             return current if current is not None else session
+        facts = F.facts_for(config.runner.kind)
+        if facts is None:  # pragma: no cover - refused before any use
+            return current
         stored = _lines_file(directory, "before.lines.json")
         if stored is None:
             return current
         _lines, commit = stored
+        times = facts.read_times(domain, _checkout(config), directory, "before")
+        if times is None:
+            return current
         checkout = _checkout(config)
         root = Path(checkout.root)
-        if commit != head_commit(root):
+        if commit != times.commit or commit != head_commit(root):
             return current
-        if history.read_baseline_head(domain, checkout) != commit:
+        if (not facts.capabilities.scoped_reference
+                and history.read_baseline_head(domain, checkout) != commit):
+            # Pytest times are the published baseline itself; a vitest
+            # session carries its own times files and has no baseline.
             return current
-        timings = history.read_baseline_test_timings(domain, checkout) or ()
-        deps = selection_store.read_test_dependencies(domain, config.project_id)
-        worklist = optimize_worklist.build(timings, deps)
+        deps = facts.read_deps(domain, config)
+        worklist = optimize_worklist.build(
+            times.tests, deps, files=times.files,
+            deps_capable=facts.capabilities.deps)
         text = optimize_worklist.render_markdown(worklist).encode("utf-8")
         S.write_file(directory, "worklist.md", text)
         targets = tuple(S.Target(t.test_id, t.file, t.total_s)
@@ -426,39 +416,53 @@ def _worklist_groups(directory: Path) -> int:
 
 def _prune_status(project: _Project, directory: Path,
                   session: S.Session) -> optimize.Outcome:
+    facts = _facts(project)
     left = S.seconds_left(session, now=time.time())
+    scope_files: int | None = None
+    if facts.scope_caveat:
+        before = _lines_file(directory, "before.lines.json")
+        if before is not None:
+            scope_files = len(before[0])
     return optimize.prune(
         child=session.child, seconds_left=0.0 if left is None else left,
         worklist_path=str(directory / "worklist.md"),
-        groups=_worklist_groups(directory), targets=len(session.targets))
+        groups=_worklist_groups(directory), targets=len(session.targets),
+        scope_files=scope_files)
 
 
 def _archive_violations(project: _Project, directory: Path) -> tuple[
         archive.Archive | None, tuple[str, ...]]:
+    facts = _facts(project)
     try:
-        loaded = archive.load(project.root)
+        loaded = archive.load(project.root, rules=facts.ids)
     except archive.ArchiveError as problem:
         where = f"line {problem.line}: " if problem.line else ""
         return None, (f"ARCHIVE.md: {where}{problem.message}",)
-    return loaded, archive.check(project.root, loaded,
-                                 failed=S.read_failed(directory))
-
-
-def _claims(row_id: str, function_id: str) -> bool:
-    return function_id == row_id or function_id.startswith(row_id + "::")
+    violations = archive.check(project.root, loaded, failed=S.read_failed(directory),
+                               rules=facts.ids)
+    if not facts.capabilities.deps and loaded is not None and any(
+            row.reason == _COVERS_NOTHING_UNIQUE_REASON for row in loaded.rows):
+        # Without dependency data nothing can show covers-nothing-unique (R8.3).
+        violations = tuple(sorted((*violations, _NO_DEPS_REASON)))
+    return loaded, violations
 
 
 def _archived_deps(project: _Project, loaded: archive.Archive | None
                    ) -> dict[str, cov.ArchivedDeps | None]:
+    facts = _facts(project)
     if loaded is None:
         return {}
-    ids = archive.archived_ids(project.root, loaded)
+    ids = archive.archived_ids(project.root, loaded, rules=facts.ids)
+    if not facts.capabilities.deps:
+        # Without dependency data every archived file is recorded with no
+        # data; the after check cannot attribute a lost line to one (R8.4).
+        return {row_id: None for row_id in ids}
     deps = selection_store.read_test_dependencies(
         project.domain, project.config.project_id)
     out: dict[str, cov.ArchivedDeps | None] = {}
     for row_id in ids:
         found = [item for node, item in (deps or {}).items()
-                 if _claims(row_id, C.selection_function_id(node))]
+                 if facts.ids.claims(row_id, facts.ids.function_id(node))]
         if not found:
             out[row_id] = None
             continue
@@ -495,16 +499,28 @@ def _done_prune(project: _Project, directory: Path,
 
 # -------------------------------------------------------------------- speed
 
+def _vitest_display_id(test_id: str) -> str:
+    """A file target shows ``<file> (file overhead)`` in the speed table (R11.4)."""
+    if " > " in test_id:
+        return test_id
+    return f"{test_id} (file overhead)"
+
+
 def _target_rows(project: _Project, directory: Path, session: S.Session):
+    facts = _facts(project)
     try:
-        loaded = archive.load(project.root)
+        loaded = archive.load(project.root, rules=facts.ids)
     except archive.ArchiveError:
         loaded = None
+    if facts.capabilities.scoped_reference:
+        return _reference_rows(project, directory, session, loaded, facts)
     timings = S.read_timings(directory)
     rows = []
     for target in session.targets:
-        archived = loaded is not None and archive.covers(loaded, target.test_id)
-        left_slow = loaded is not None and archive.is_left_slow(loaded, target.test_id)
+        archived = loaded is not None and archive.covers(
+            loaded, target.test_id, rules=facts.ids)
+        left_slow = loaded is not None and archive.is_left_slow(
+            loaded, target.test_id, rules=facts.ids)
         present = os.path.lexists(project.root / target.file)
         now_s = timings.get(target.test_id)
         rows.append(optimize.TargetRow(
@@ -514,13 +530,46 @@ def _target_rows(project: _Project, directory: Path, session: S.Session):
     return rows
 
 
+def _reference_rows(project: _Project, directory: Path, session: S.Session,
+                    loaded: archive.Archive | None, facts: F.RunnerFacts):
+    """Speed rows from the scoped reference times (spec R11)."""
+    references = S.read_references(directory)
+    rows = []
+    for target in session.targets:
+        archived = loaded is not None and archive.covers(
+            loaded, target.test_id, rules=facts.ids)
+        left_slow = loaded is not None and archive.is_left_slow(
+            loaded, target.test_id, rules=facts.ids)
+        present = os.path.lexists(project.root / target.file)
+        reference = references.get(target.test_id)
+        if archived:
+            state = "archived"
+        elif left_slow:
+            state = "left-slow"
+        elif not present:
+            state = "gone"
+        elif reference is None:
+            state = "needs reference"
+        elif reference.now_s < optimize.FASTER_SHARE * reference.reference_s:
+            state = "faster"
+        else:
+            state = "open"
+        rows.append(optimize.TargetRow(
+            _vitest_display_id(target.test_id), target.baseline_s,
+            None if reference is None else reference.now_s, state,
+            reference_s=None if reference is None else reference.reference_s))
+    return rows
+
+
 def _speed_status(project: _Project, directory: Path,
                   session: S.Session) -> optimize.Outcome:
+    facts = _facts(project)
     left = S.seconds_left(session, now=time.time())
     return optimize.speed(
         child=session.child, seconds_left=0.0 if left is None else left,
         rows=_target_rows(project, directory, session),
-        worklist_path=str(directory / "worklist.md"))
+        worklist_path=str(directory / "worklist.md"),
+        scoped_reference=facts.capabilities.scoped_reference)
 
 
 def _archived_after_prune(directory: Path, loaded: archive.Archive | None,
@@ -532,8 +581,10 @@ def _archived_after_prune(directory: Path, loaded: archive.Archive | None,
         known = set(cov.decode_archived_deps(raw)) if raw is not None else set()
     except cov.CoverageDataError:
         raise S.SessionError("damaged", "archived-deps.json") from None
+    facts = _facts(project)
     return tuple(f"archived after --done prune: {item}"
-                 for item in archive.archived_ids(project.root, loaded)
+                 for item in archive.archived_ids(project.root, loaded,
+                                                 rules=facts.ids)
                  if item not in known)
 
 
@@ -571,8 +622,9 @@ def _read_source(root: Path, rel: str) -> str | None:
 
 def _not_comparable(project: _Project, session: S.Session,
                     before_lines) -> tuple[str, ...]:
+    facts = _facts(project)
     changed = list(S.yardstick_changes(
-        session.yardstick, _yardstick(project, _read_config_files(project.root))))
+        session.yardstick, facts.yardstick(project.config, project.root)))
     head = head_commit(project.root)
     if session.before_commit and head and before_lines is not None:
         names = _changed_between(project.root, session.before_commit, head)
@@ -613,10 +665,14 @@ def _after_status(project: _Project, directory: Path,
 
 def _lost(project: _Project, directory: Path, session: S.Session, lost,
           head: str) -> optimize.Outcome:
+    facts = _facts(project)
     try:
-        loaded = archive.load(project.root)
+        loaded = archive.load(project.root, rules=facts.ids)
     except archive.ArchiveError:
         loaded = None
+    if not facts.capabilities.deps:
+        return _lost_without_deps(project, directory, session, lost, head,
+                                  loaded, facts)
     raw = S.read_file(directory, "archived-deps.json")
     try:
         archived = cov.decode_archived_deps(raw) if raw is not None else {}
@@ -628,7 +684,8 @@ def _lost(project: _Project, directory: Path, session: S.Session, lost,
         scopes[rel] = None if text is None else cov.scope_index(text)
     explained = cov.explain_lost(lost, archived, scopes)
     still = tuple(item for item in explained.restore
-                  if loaded is not None and archive.covers(loaded, item))
+                  if loaded is not None and archive.covers(
+                      loaded, item, rules=facts.ids))
     unexplained = cov.format_ranges(explained.unexplained)
     if not still and not unexplained:
         unexplained = cov.format_ranges(lost)  # never answer "measure" for lost lines
@@ -650,20 +707,66 @@ def _lost(project: _Project, directory: Path, session: S.Session, lost,
                           unexplained=unexplained, commits=commits)
 
 
+def _lost_without_deps(project: _Project, directory: Path, session: S.Session,
+                       lost, head: str, loaded: archive.Archive | None,
+                       facts: F.RunnerFacts) -> optimize.Outcome:
+    """Lost lines without dependency data (spec R8.5): no attribution, so the
+    first after run measures again, the next lists every archived file for
+    restore, and the run after that (or the third after run) finishes."""
+    first = session.restore_round == 0
+    if session.after_runs >= S.AFTER_RUNS_MAX:
+        # The run cap ends the session in every round (O9.9): never another run.
+        return _finish(project, directory, session, "lost-lines",
+                       cov.format_ranges(lost),
+                       restore=_every_archived(project, loaded, facts))
+    if not first and session.compared_commit != head:
+        return _finish(project, directory, session, "lost-lines",
+                       cov.format_ranges(lost),
+                       restore=_every_archived(project, loaded, facts))
+    if first:
+        with S.locked(directory):
+            current = S.load(directory) or session
+            S.save(directory, replace(current, restore_round=1, compared_commit=head))
+        return optimize.after(child=session.child, dirty=False,
+                              runs=session.after_runs,
+                              reused=session.after_reused, problem=None,
+                              restore=(), unexplained=cov.format_ranges(lost),
+                              commits=())
+    archived = _every_archived(project, loaded, facts)
+    commits = () if archived else _speed_commits(project.root,
+                                                session.before_commit)
+    return optimize.after(child=session.child, dirty=False,
+                          runs=session.after_runs,
+                          reused=session.after_reused, problem=None,
+                          restore=archived, unexplained=cov.format_ranges(lost),
+                          commits=commits)
+
+
+def _every_archived(project: _Project, loaded: archive.Archive | None,
+                    facts: F.RunnerFacts) -> tuple[str, ...]:
+    if loaded is None:
+        return ()
+    return tuple(archive.archived_ids(project.root, loaded, rules=facts.ids))
+
+
 # ------------------------------------------------------------------- finish
 
 def _serial_after(project: _Project) -> tuple[float | None, float | None]:
-    timings = history.read_baseline_test_timings(project.domain, project.checkout)
-    if not timings:
+    facts = _facts(project)
+    directory = _directory(project, create=False)
+    times = (None if directory is None else
+             facts.read_times(project.domain, project.checkout, directory, "after"))
+    if times is None or not times.tests:
         return None, None
-    return (math.fsum(t.total_s for t in timings),
-            math.fsum(C.optimize_reducible_s(t.total_s) for t in timings))
+    return (math.fsum(t.total_s for t in times.tests),
+            math.fsum(C.optimize_reducible_s(t.total_s) for t in times.tests))
 
 
 def _finish(project: _Project, directory: Path, session: S.Session, outcome: str,
             lost, *, restore=()) -> optimize.Outcome:
+    facts = _facts(project)
     try:
-        loaded = archive.load(project.root)
+        loaded = archive.load(project.root, rules=facts.ids)
     except archive.ArchiveError:
         loaded = None
     rows = _target_rows(project, directory, session)
@@ -673,7 +776,7 @@ def _finish(project: _Project, directory: Path, session: S.Session, outcome: str
         was = set(cov.decode_archived_deps(raw)) if raw is not None else set()
     except cov.CoverageDataError:
         was = set()
-    now_archived = (set(archive.archived_ids(project.root, loaded))
+    now_archived = (set(archive.archived_ids(project.root, loaded, rules=facts.ids))
                     if loaded is not None else set())
     summary = optimize.Summary(
         archived=0 if loaded is None else len(loaded.rows),
@@ -692,7 +795,8 @@ def _finish(project: _Project, directory: Path, session: S.Session, outcome: str
              "serial_after_s": summary.serial_after_s,
              "lost": list(summary.lost)[:50]}
     with S.locked(directory):
-        if reducible is not None:
+        if reducible is not None and facts.capabilities.advice:
+            # No advice for runners without it, and no mark either (R12).
             S.write_mark(directory, reducible)
         S.finish(directory, session, outcome=outcome, summary=plain,
                  now=time.time())
@@ -704,9 +808,11 @@ def _finish(project: _Project, directory: Path, session: S.Session, outcome: str
 def _abort(project: _Project, directory: Path,
            session: S.Session | None) -> optimize.Outcome:
     before = None if session is None else session.before_commit
+    facts = _facts(project)
     try:
-        loaded = archive.load(project.root)
-        ids = () if loaded is None else archive.archived_ids(project.root, loaded)
+        loaded = archive.load(project.root, rules=facts.ids)
+        ids = () if loaded is None else archive.archived_ids(
+            project.root, loaded, rules=facts.ids)
     except archive.ArchiveError:
         ids = ()
     commits = _commits_since(project.root, before)

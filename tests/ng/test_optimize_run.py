@@ -211,6 +211,21 @@ def test_red_before_run_counts_and_keeps_the_phase(env):
     assert not (d / "before.lines.json").exists()
 
 
+def test_pytest_red_run_without_failed_tests_keeps_the_0_10_0_path(env):
+    """R7.5/R12: the red-without-failed rule is scoped to scoped-reference
+    runners only. A red pytest measuring run with no failed test (for example
+    a coverage-threshold failure) keeps the 0.10.0 red path: it is counted
+    and sets no problem."""
+    d = env.session("before")
+    ctx = env.begin()
+    _finish(ctx, env.result(status="failed"), evidence=_evidence(
+        _record("tests/test_a.py::test_a", "passed")))
+    session = S.load(d)
+    assert (session.phase, session.before_red_runs) == ("before", 1)
+    assert session.problem is None
+    assert not (d / "before.lines.json").exists()
+
+
 @pytest.mark.parametrize("report", [None, b"x" * (cov.RAW_MAX_BYTES + 1), b"not json",
                                     b'{"files":{"../x":{"executed_lines":[1]}}}'],
                          ids=["missing", "oversized", "malformed", "traversal"])
