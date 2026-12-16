@@ -4,7 +4,7 @@ Oracles: spec O5.3-O5.6 (generated report path, reduction, before commit),
 O7.3 (failed ids), O8.4 (scoped timings), O9.9 (after-run counting), O10.3
 (archive ignore), O12 (advice line and mark), O15.3 (no session, no archive:
 nothing changes) and design D12, D13, D17. Real pytest journeys live in
-test_optimize_journey.py; here the run result is fabricated and the history
+test_optimize_cli.py (journeys); here the run result is fabricated and the history
 readers are patched at their module boundary.
 """
 from __future__ import annotations

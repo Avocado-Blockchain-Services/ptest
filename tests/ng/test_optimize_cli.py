@@ -905,3 +905,163 @@ def test_template_in_the_recipe_parses():
     block = text.split("## ARCHIVE.md template", 1)[1].split("```markdown\n", 1)[1]
     parsed = archive.parse(block.split("```", 1)[0].encode())
     assert (len(parsed.rows), len(parsed.left_slow)) == (2, 1)
+
+
+# ----------------------------------------------------- real pytest journeys
+#
+# Integration boundary: these two tests run real pytest through the ptest
+# subprocess harness (each full run of the tiny project costs seconds), so
+# they are the only ones that do. Everything above runs in process.
+
+_LIB = "def f(x):\n    return x + 1\n\n\ndef g():\n    return 2\n"
+_TESTS = {
+    "pkg/__init__.py": "",
+    "pkg/lib.py": _LIB,
+    "pytest.ini": "[pytest]\npythonpath = .\ncache_dir = .pytest_cache\n",
+    ".gitignore": "__pycache__/\n.pytest_cache/\n.coverage\n",
+    "tests/test_a.py": ("from pkg.lib import f\n\n\ndef test_main():\n"
+                        "    assert f(1) == 2\n"),
+    "tests/test_copy.py": ("from pkg.lib import f\n\n\ndef test_copy():\n"
+                           "    assert f(2) == 3\n"),
+    "tests/test_g.py": "from pkg.lib import g\n\n\ndef test_g():\n    assert g() == 2\n",
+}
+_REAL_ENV = ("PYTEST_ADDOPTS", "PYTHONDONTWRITEBYTECODE", "PTEST_EXECUTION",
+             "PTEST_RUN_ID", "PTEST_GRANT_NONCE", "PTEST_PYTEST_REPORT_PATH",
+             "PTEST_PYTEST_ATTEMPT", "PTEST_PYTEST_EXECUTION",
+             "PTEST_PYTEST_CHECKOUT_ROOT", "PTEST_PYTEST_CONFIG_PATH")
+
+
+def _real_project(case, domain):
+    root = case.project(domain, kind="pytest")
+    support.write_ptest_toml(
+        root, kind="pytest", launcher=(sys.executable,), args=("-q", "-p", "no:xdist"),
+        test_roots=("tests",), project_id=PROJECT_ID,
+        runner_extra='coverage_args = ["--cov=pkg", "--cov-report=term"]',
+        tail='[selection]\nnon_input_outputs = [".coverage"]')
+    for rel, text in _TESTS.items():
+        support.write_file(root / rel, text)
+    support.init_git_repo(root)
+    return root
+
+
+def _archive_files(root, *names, covering="tests/test_a.py::test_main"):
+    rows = "".join(
+        f"| tests/{n}.py | tests | 0.01 | duplicate-of {covering} | {covering} |\n"
+        for n in names)
+    (root / "tests_archive/tests").mkdir(parents=True, exist_ok=True)
+    for n in names:
+        shutil.move(root / f"tests/{n}.py", root / f"tests_archive/tests/{n}.py")
+    (root / "tests_archive/ARCHIVE.md").write_text(
+        "# Archived tests\n\n| id | cluster | time | reason | covering test |\n"
+        "|---|---|---|---|---|\n" + rows)
+    support.git_commit_all(root, "archive")
+
+
+def _run_full(case, domain, root, *args):
+    completed = case.invoke(domain, root, "--full", *args, timeout=60)
+    for exported in root.glob(f"{support.RESULT_EXPORT_PREFIX}*.json"):
+        exported.unlink()
+    return completed
+
+
+@pytest.fixture
+def real(case, monkeypatch, capsys):
+    for name in _REAL_ENV:
+        monkeypatch.delenv(name, raising=False)
+    domain = case.domain(slots=1, jobs=1)
+    root = _real_project(case, domain)
+
+    def call(*args):
+        return _call(monkeypatch, capsys, domain, root, *args)
+
+    return domain, root, call
+
+
+def test_o17_journey_duplicate_archived_clean_finish(case, real):
+    """O17.1-4, 6-9: --start, before run (real pytest-cov), archive one
+    duplicate with git mv and a row, --done prune, --done speed, after run,
+    finish F1. The archived test is not collected, the raw report is gone."""
+    domain, root, call = real
+    assert call("--start")[0] == 0
+    first = _run_full(case, domain, root, "--cov", "--again")
+    assert first.code == 0, first.stderr.decode()
+    assert b"before measurement stored; phase prune started" in first.stderr
+    assert "optimize session active" in first.next_line
+    d = _dir(domain, root)
+    assert not list(d.glob("cov-*.json"))
+    lines, _ = cov.decode_lines((d / "before.lines.json").read_bytes())
+    assert set(lines) == {"pkg/lib.py"}
+    code, out = call()
+    assert code == 0 and _next(out)[0] == "continue"
+    assert _session(domain, root).phase == "prune"
+
+    _archive_files(root, "test_copy")
+    assert call("--done", "prune")[0] == 0
+    assert call("--done", "speed")[0] == 0
+    assert _next(call()[1])[:2] == ("run", "ptest --full --cov")
+
+    after = _run_full(case, domain, root, "--cov")
+    assert after.code == 0, after.stderr.decode()
+    assert b"after measurement stored" in after.stderr
+    assert after.result["data"]["counts"]["passed"] == 2
+    code, out = call()
+    assert code == 0
+    assert _next(out) == ("tell-user", None,
+                          "optimize finished: review tests_archive/ARCHIVE.md")
+    assert any("coverage: no covered line lost" in line for line in out)
+    assert not (d / "session.json").exists() and (d / "mark.json").exists()
+    # the next full run is an ordinary one again: no raw report, no session note
+    third = _run_full(case, domain, root, "--cov", "--again")
+    assert third.code == 0 and "optimize session" not in third.next_line
+    assert not list(d.glob("cov-*.json"))
+
+
+def test_o17_journey_lost_line_names_the_test_and_restore_finishes(case, real):
+    """O9.6-O9.8 / O17.8: archiving the only test of g() loses its lines; the
+    status names that test; after the restore round the session finishes F1."""
+    domain, root, call = real
+    call("--start")
+    assert _run_full(case, domain, root, "--cov", "--again").code == 0
+    _archive_files(root, "test_g", covering="tests/test_a.py::test_main")
+    assert call("--done", "prune")[0] == 0
+    assert call("--done", "speed")[0] == 0
+    assert _run_full(case, domain, root, "--cov").code == 0
+    code, out = call()
+    assert code == 0
+    assert _next(out) == ("run", "ptest --full --cov",
+                          "optimize: restore the listed tests first")
+    assert any("tests/test_g.py" in line for line in out)
+    # restore: git mv back, drop the row, commit, measure again
+    shutil.move(root / "tests_archive/tests/test_g.py", root / "tests/test_g.py")
+    (root / "tests_archive/ARCHIVE.md").write_text(
+        "# Archived tests\n\n| id | cluster | time | reason | covering test |\n"
+        "|---|---|---|---|---|\n")
+    support.git_commit_all(root, "restore")
+    assert _run_full(case, domain, root, "--cov").code == 0
+    code, out = call()
+    assert code == 0
+    assert _next(out) == ("tell-user", None,
+                          "optimize finished: nothing archived, review the commits")
+    assert not (_dir(domain, root) / "session.json").exists()
+
+
+def test_o17_9_archive_moves_and_deletion_run_no_full_suite(case, real):
+    """O10.3 / O17.9: with ARCHIVE.md present a git mv into the archive and the
+    later deletion of tests_archive/ in one commit are not inputs: bare ptest
+    runs no full suite after either."""
+    domain, root, call = real
+    assert _run_full(case, domain, root, "--cov", "--again").code == 0
+    _archive_files(root, "test_copy")
+    for step in ("moved", "deleted"):
+        if step == "deleted":
+            # the session's own after run recorded the baseline at the archive
+            assert _run_full(case, domain, root, "--cov", "--again").code == 0
+            shutil.rmtree(root / "tests_archive")
+            support.git_commit_all(root, "approve")
+        completed = case.invoke(domain, root, timeout=60)
+        for exported in root.glob(f"{support.RESULT_EXPORT_PREFIX}*.json"):
+            exported.unlink()
+        err = completed.stderr.decode()
+        assert completed.code == 0, (step, err)
+        assert "full suite" not in err and "incomplete-inventory" not in err, (step, err)
+        assert completed.next_line.startswith("ptest: next: continue"), completed.next_line
