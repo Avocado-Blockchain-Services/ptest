@@ -359,6 +359,118 @@ a scratch npm project (vitest 5 and `@vitest/coverage-v8`, outside every reposit
 
 A fact that fails changes this spec before code is written, not the code around it.
 
+### Probe record (2026-12-16, orchestrator; scratch npm project outside every repository)
+
+Run on vitest **3.2.7, 4.1.12 and 5.1.2**, each with the same-version `@vitest/coverage-v8` and jsdom, with
+the full R4 argv (exclude, `--reporter=default`, the reporter below, all coverage tokens):
+
+1. Every token is accepted as spelled in R4 (`=true`, `=false`, `=0`). Exit 0 on all three majors.
+2. The reporter loads from an absolute path outside the project and writes its document on all three.
+   `testModule.diagnostic()` has `environmentSetupDuration`, `prepareDuration`, `collectDuration`,
+   `setupDuration`, `duration`, `importDurations` (ms) on all three. A skipped test has state `skipped`
+   and `diagnostic()?.duration` = null (treat as 0, never a target). Titles: walking `parent` while
+   `type === 'suite'` gives the describe chain without the file. `it.each` instances get interpolated
+   titles (`adds 1`, `adds 2`).
+3. `coverage-final.json` lands in the given `reportsDirectory`; its keys are absolute source paths with
+   `path`, `statementMap`, `s`, `fnMap`, `f`, `branchMap`, `b`, `meta`. Nothing is left in the project (no
+   `coverage/` directory).
+4. A config with global `thresholds: {lines: 100, ...}` and 75% branch coverage stays **green** with the
+   tokens. A glob threshold `'src/**': {branches: 100}` makes the run **red (exit 1) with every test
+   passed**; a plain run prints `ERROR: Coverage for branches (50%) does not meet "src/**" threshold`.
+   R7.5 holds.
+5. `--exclude=tests_archive/**` adds to the config's `exclude`: a config-excluded folder and the archive
+   both stayed out (a throwing test in each never ran).
+6. The floor stays vitest 3.
+
+Prototype reporter used by the probe (T3 hardens it to R6.8; the behaviour above is what it must keep):
+
+```js
+import { writeFileSync } from 'node:fs';
+export default class PtestReporter {
+  onTestRunEnd(testModules) {
+    const out = process.env.PTEST_VITEST_REPORT;
+    if (!out || !out.startsWith('/')) return;
+    try {
+      const files = [];
+      for (const m of testModules) {
+        const d = m.diagnostic();
+        const tests = [];
+        for (const t of m.children.allTests()) {
+          const titles = []; let p = t.parent;
+          while (p && p.type === 'suite') { titles.unshift(p.name); p = p.parent; }
+          tests.push({ titles: [...titles, t.name], state: t.result().state, duration: t.diagnostic()?.duration ?? null });
+        }
+        files.push({ moduleId: m.moduleId, state: m.state(), diagnostic: d, tests });
+      }
+      writeFileSync(out, JSON.stringify({ version: 1, files }));
+    } catch (e) { try { writeFileSync(out, JSON.stringify({ error: String(e) })); } catch {} }
+  }
+}
+```
+
+Sample of its document for one file (times in ms):
+
+```json
+{
+ "moduleId": "<root>/src/math.test.js",
+ "state": "passed",
+ "diagnostic": {
+  "environmentSetupDuration": 0.15983599999999853,
+  "prepareDuration": 16.123878000000005,
+  "collectDuration": 22.898431000000002,
+  "setupDuration": 0,
+  "duration": 4.548765000000003,
+  "importDurations": {},
+  "concurrencyId": 1,
+  "workerId": 1
+ },
+ "tests": [
+  {
+   "titles": [
+    "math",
+    "add",
+    "adds"
+   ],
+   "state": "passed",
+   "duration": 2.1735470000000134
+  },
+  {
+   "titles": [
+    "math",
+    "add",
+    "adds 1"
+   ],
+   "state": "passed",
+   "duration": 0.19567499999999427
+  },
+  {
+   "titles": [
+    "math",
+    "add",
+    "adds 2"
+   ],
+   "state": "passed",
+   "duration": 0.09293499999998289
+  },
+  {
+   "titles": [
+    "math",
+    "skipped one"
+   ],
+   "state": "skipped",
+   "duration": null
+  },
+  {
+   "titles": [
+    "top level"
+   ],
+   "state": "passed",
+   "duration": 0.1695840000000146
+  }
+ ]
+}
+```
+
 ## R18. Guards (abuse and hostile input)
 
 | Case | Rule |
