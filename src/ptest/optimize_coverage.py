@@ -273,7 +273,10 @@ def scope_index(source: str) -> ScopeIndex | None:
                     continue
                 name = chain + (child.name,)
                 end = getattr(child, "end_lineno", None) or child.lineno
-                first = child.body[0].lineno if child.body else child.lineno
+                first = child.lineno
+                if child.body:  # decorators of a first statement run in this scope
+                    lead = child.body[0]
+                    first = min([lead.lineno, *(d.lineno for d in getattr(lead, "decorator_list", ()))])
                 if first > child.lineno:  # a one-line def belongs to the enclosing scope
                     intervals.append((first, end, ".".join(name)))
                 visit(child, name, not isinstance(child, ast.ClassDef))
@@ -316,8 +319,8 @@ def encode_archived_deps(deps: Mapping[str, ArchivedDeps | None]) -> bytes:
             continue
         tests[test_id] = {
             "f": [[_relative_key(p), _text(q)] for p, q in sorted(entry.functions)],
-            "m": [_text(m) for m in sorted(entry.modules)],
-            "d": [_text(d) for d in sorted(entry.data)],
+            "m": [_relative_key(m) for m in sorted(entry.modules)],
+            "d": [_relative_key(d) for d in sorted(entry.data)],
             "o": bool(entry.opaque)}
     raw = json.dumps({"version": _VERSION, "tests": tests},
                      separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -349,8 +352,8 @@ def decode_archived_deps(raw: bytes) -> dict[str, ArchivedDeps | None]:
                 raise CoverageDataError("archived function entry is malformed")
             functions.append((_relative_key(pair[0]), _text(pair[1])))
         out[test_id] = ArchivedDeps(
-            frozenset(functions), frozenset(_text(m) for m in entry["m"]),
-            frozenset(_text(d) for d in entry["d"]), entry["o"])
+            frozenset(functions), frozenset(_relative_key(m) for m in entry["m"]),
+            frozenset(_relative_key(d) for d in entry["d"]), entry["o"])
     return out
 
 

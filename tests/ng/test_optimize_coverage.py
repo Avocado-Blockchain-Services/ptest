@@ -166,6 +166,18 @@ def test_scope_at(line, expected):
     assert index.scope_at(line) == expected
 
 
+DECORATED_FIRST = (
+    "class C:\n    @property\n    def m(self):\n        return 1\n\n\n"
+    "def f():\n    @dec\n    def inner():\n        return 1\n    return inner\n")
+
+
+@pytest.mark.parametrize("line,expected", [(2, "C"), (3, "C"), (8, "f"), (9, "f"), (10, "f")])
+def test_scope_at_decorated_first_statement(line, expected):
+    index = OC.scope_index(DECORATED_FIRST)
+    assert index is not None
+    assert index.scope_at(line) == expected
+
+
 def test_scope_index_none_on_syntax_error():
     assert OC.scope_index("def (:\n") is None
 
@@ -185,6 +197,14 @@ def test_archived_deps_round_trip_and_strict_decode():
     raw = OC.encode_archived_deps(deps)
     assert OC.decode_archived_deps(raw) == deps
     assert json.loads(raw)["tests"]["tests/t2.py"] is None
+    hostile = ["../../etc/passwd", "/abs", "a/../b", "\\x", "a//b", "./a", ""]
+    for key in ("m", "d"):
+        for bad in hostile:
+            entry = {"f": [], "m": [], "d": [], "o": False, key: [bad]}
+            with pytest.raises(OC.CoverageDataError):
+                OC.decode_archived_deps(json.dumps({"version": 1, "tests": {"t": entry}}).encode())
+            with pytest.raises(OC.CoverageDataError):
+                OC.encode_archived_deps({"t": _deps(**{"modules" if key == "m" else "data": {bad}})})
     for doc in ({"version": 2, "tests": {}}, {"version": 1}, {"version": 1, "tests": [], },
                 {"version": 1, "tests": {"t": {"f": [], "m": [], "d": [], "o": 1}}},
                 {"version": 1, "tests": {"t": {"f": [["a"]], "m": [], "d": [], "o": False}}},
