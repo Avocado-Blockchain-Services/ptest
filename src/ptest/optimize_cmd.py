@@ -564,6 +564,14 @@ def _reference_rows(project: _Project, directory: Path, session: S.Session,
 def _speed_status(project: _Project, directory: Path,
                   session: S.Session) -> optimize.Outcome:
     facts = _facts(project)
+    try:
+        archive.load(project.root, rules=facts.ids)
+    except archive.ArchiveError as problem:
+        # A damaged ARCHIVE.md hides every left-slow mark; say so instead of
+        # showing all targets open (an agent would loop to the deadline).
+        where = f"line {problem.line}: " if problem.line else ""
+        return optimize.archive_damaged(
+            child=session.child, problem=f"ARCHIVE.md: {where}{problem.message}")
     left = S.seconds_left(session, now=time.time())
     return optimize.speed(
         child=session.child, seconds_left=0.0 if left is None else left,

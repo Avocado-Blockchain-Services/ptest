@@ -90,6 +90,15 @@ def test_pytest_invalid_ids(test_id):
     ("- t/test_a.py::test_x left-slow: reason   ", ("t/test_a.py::test_x", "reason")),
     ("t/test_a.py::test_x left-slow: why", None),   # no leading "- "
     ("- bad-id left-slow: why", None),              # id invalid
+    # R20.19 smoke: the speed table prints parametrized node ids; copied
+    # into ## Left slow they must parse (they used to break ARCHIVE.md).
+    ("- t/test_a.py::test_x[S9] left-slow: subprocess",
+     ("t/test_a.py::test_x[S9]", "subprocess")),
+    ("- t/test_a.py::T::test_x[frame-15] left-slow: why",
+     ("t/test_a.py::T::test_x[frame-15]", "why")),
+    ("- t/test_a.py[S9] left-slow: why", None),     # param on a file id
+    ("- t/test_a.py::test_x[] left-slow: why", None),
+    ("- t/test_a.py::bad-name[S9] left-slow: why", None),
     ("- t/test_a.py::test_x no-sep why", None),
     ("", None),
 ])

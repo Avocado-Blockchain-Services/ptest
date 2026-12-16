@@ -323,6 +323,15 @@ def check_failed(*, child: str | None, phase: str, violations: Sequence[str]) ->
 
 
 @_safe
+def archive_damaged(*, child: str | None, problem: str) -> Outcome:
+    """Speed status when ARCHIVE.md does not parse: every left-slow mark is
+    unreadable, so the target table would wrongly show them all open."""
+    c = _c(child)
+    return Outcome(_lines(problem), _decision(
+        K.FIX_SETUP, f"ptest optimize{c}", "optimize: fix tests_archive/ARCHIVE.md"), 0)
+
+
+@_safe
 def speed(*, child: str | None, seconds_left: float, rows: Sequence[TargetRow],
           worklist_path: str, scoped_reference: bool = False) -> Outcome:
     c = _c(child)

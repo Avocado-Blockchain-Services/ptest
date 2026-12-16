@@ -409,6 +409,17 @@ def test_is_left_slow_matches_function_ids():
     assert not A.is_left_slow(archive, "tests/c/test_y.py::test_small")
 
 
+def test_is_left_slow_parametrized_item_closes_only_that_node():
+    """R20.19 smoke: a left-slow item copied with its parameter part closes
+    that node, not its siblings."""
+    text = TEMPLATE.replace(
+        "- tests/c/test_y.py::test_big left-slow:",
+        "- tests/c/test_y.py::test_big[S9] left-slow:")
+    archive = A.parse(text.encode())
+    assert A.is_left_slow(archive, "tests/c/test_y.py::test_big[S9]")
+    assert not A.is_left_slow(archive, "tests/c/test_y.py::test_big[S8]")
+
+
 def test_archived_ids_reads_tests_statically(tmp_path):
     _build(tmp_path, {"tests_archive/tests/a/test_f.py": ARCHIVED_FILE,
                       "tests_archive/tests/a/test_g.py": "def test_g():\n    pass\n",
