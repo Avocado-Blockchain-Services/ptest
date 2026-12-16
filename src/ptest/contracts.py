@@ -1192,8 +1192,19 @@ NEXT_ACTION_PRECEDENCE: tuple = (
 NEXT_ACTIONS_WITH_COMMAND = frozenset({
     NextActionKind.FIX_FAILURES, NextActionKind.FIX_SETUP, NextActionKind.RUN})
 NEXT_FIX_COMMAND = "ptest"
+#: A monorepo child as it may appear inside a generated ``ptest optimize``
+#: command (0.10.0): plain path segments only, so the command stays inert.
+NEXT_OPTIMIZE_CHILD = (
+    r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}"
+    r"(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}){0,7}")
+NEXT_OPTIMIZE_CHILD_PATTERN = re.compile(NEXT_OPTIMIZE_CHILD)
 NEXT_RUN_COMMAND_PATTERN = re.compile(
-    r"ptest doctor --fix|ptest release [0-9a-f]{32}")
+    r"ptest doctor --fix|ptest release [0-9a-f]{32}"
+    r"|ptest --full --cov(?: --again)?"
+    r"|ptest optimize(?: " + NEXT_OPTIMIZE_CHILD + r")? --done (?:prune|speed)")
+#: ``fix-setup`` inside an optimize session names the optimize call to repeat.
+NEXT_OPTIMIZE_FIX_COMMAND_PATTERN = re.compile(
+    r"ptest optimize(?: " + NEXT_OPTIMIZE_CHILD + r")?(?: --done (?:prune|speed))?")
 NEXT_REASON_MAX_CHARS = 79
 
 
@@ -1213,8 +1224,13 @@ class NextAction:
             raise ValueError(
                 "next_action.command is set exactly for fix-failures, "
                 "fix-setup and run")
-        if action in (NextActionKind.FIX_FAILURES, NextActionKind.FIX_SETUP):
+        if action is NextActionKind.FIX_FAILURES:
             if self.command != NEXT_FIX_COMMAND:
+                raise ValueError("next_action.command must be the fix command")
+        elif action is NextActionKind.FIX_SETUP:
+            if (self.command != NEXT_FIX_COMMAND
+                    and not NEXT_OPTIMIZE_FIX_COMMAND_PATTERN.fullmatch(
+                        self.command)):
                 raise ValueError("next_action.command must be the fix command")
         elif action is NextActionKind.RUN:
             if not NEXT_RUN_COMMAND_PATTERN.fullmatch(self.command):
@@ -1578,6 +1594,30 @@ def selection_nodeid_safe(nodeid: object) -> bool:
 def selection_test_file(nodeid: str) -> str:
     """The test file part of a node id (text before the first ``::``)."""
     return nodeid.split("::", 1)[0]
+
+
+def selection_function_id(nodeid: str) -> str:
+    """The test function of a node id: the id without its parameter part.
+
+    ``a/test_x.py::test_y[p-1]`` -> ``a/test_x.py::test_y``. A file id (no
+    ``::``) and an id without a parameter part come back unchanged.
+    """
+    file, sep, rest = nodeid.partition("::")
+    if not sep:
+        return nodeid
+    return file + sep + rest.split("[", 1)[0]
+
+
+#: ptest optimize (0.10.0): seconds of a test no rewrite is expected to
+#: remove (spec O6.3b, O12), and the closed number of speed-up targets of
+#: one session (spec O6.3b, O8.6).
+OPTIMIZE_REDUCIBLE_FLOOR_S = 0.5
+OPTIMIZE_TARGET_CAP = 40
+
+
+def optimize_reducible_s(total_s: float) -> float:
+    """Reducible time of one test: ``max(0, t - 0.5 s)``."""
+    return max(0.0, float(total_s) - OPTIMIZE_REDUCIBLE_FLOOR_S)
 
 
 def selection_normalize_qualname(qualname: object) -> str | None:
