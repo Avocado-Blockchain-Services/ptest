@@ -1976,6 +1976,8 @@ class SelectionInputs:
     observers: Mapping[str, frozenset[str]] = field(default_factory=dict)
     conditional: bool = False   # ambient_fingerprint declared: R16 promotions become conditional (D6)
     audit: bool = False         # the R15 gate-audit plan: R4 keeps today's whole fallback set (D2)
+    # Recorded test files moved into tests_archive/ (optimize O10.3): no input change at all.
+    archived: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

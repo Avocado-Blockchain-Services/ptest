@@ -614,7 +614,8 @@ def _data_digest(key: bytes, root: Path, rel: str) -> str:
 
 def _plan_inputs(index, snapshot, compatibility, changed, test_roots,
                  store, *, key, project_root, since_gate=frozenset(),
-                 observers=None, conditional=False, audit=False) -> object:
+                 observers=None, conditional=False, audit=False,
+                 config=None) -> object:
     """Build planner inputs, fetching old versions and data digests."""
     planner = _planner()
     source_index = _source_index()
@@ -650,13 +651,36 @@ def _plan_inputs(index, snapshot, compatibility, changed, test_roots,
             data_digests[path] = _data_digest(key, root, path)
         except Exception:
             data_digests[path] = "?"
+    archived = _archived_test_files(index, snapshot, root, config)
     return (planner, C.SelectionInputs(
         index=index, deps=snapshot, versions=versions,
         data_digests=data_digests,
         compatibility=compatibility, changed=changed,
         test_roots=tuple(test_roots), since_gate=frozenset(since_gate),
         observers=dict(observers or {}), conditional=bool(conditional),
-        audit=bool(audit)))
+        audit=bool(audit), archived=archived))
+
+
+def _archived_test_files(index, snapshot, root: Path, config) -> frozenset[str]:
+    """Recorded test files that are gone and now sit under tests_archive/.
+
+    Only recorded test files qualify (a helper or conftest moved there is a
+    deletion), and the impact rule decides: a trigger never counts as moved.
+    Any trouble means none, which keeps today's conservative deletion rule.
+    """
+    if config is None:
+        return frozenset()
+    try:
+        impact = _impact()
+        current = index.files
+        recorded = {getattr(node, "test_file", None)
+                    for node in (getattr(snapshot, "nodes", None) or {}).values()}
+        return frozenset(
+            path for path in recorded
+            if isinstance(path, str) and path not in current
+            and impact._archived(root, config, path))
+    except Exception:
+        return frozenset()
 
 
 # --- since the gate (R9, R27) -----------------------------------------------
@@ -868,7 +892,8 @@ def _refine_with_store(store, key: bytes, top, project_root,
     planner, inputs = _plan_inputs(
         index, snapshot, compatibility, changed, test_roots, store, key=key,
         project_root=project_root, since_gate=since, observers=observers,
-        conditional=bool(getattr(policy, "ambient_fingerprint", ())))
+        conditional=bool(getattr(policy, "ambient_fingerprint", ())),
+        config=config)
     try:
         decision = planner.plan(inputs)
     except Exception:
@@ -1697,7 +1722,8 @@ def _self_audit(run, store, key, project_root, config, compatibility,
         planner, inputs = _plan_inputs(
             index, before, compatibility, frozenset(), test_roots, store,
             key=key, project_root=project_root, since_gate=since,
-            observers=observers, conditional=False, audit=True)
+            observers=observers, conditional=False, audit=True,
+            config=config)
         nodes = getattr(run, "nodes", None) or {}
         failed = sorted(
             nodeid for nodeid, node in nodes.items()

@@ -12,6 +12,7 @@ and is gated on T1 being present.
 from __future__ import annotations
 
 import importlib.util
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -3162,3 +3163,43 @@ def test_audit_classify_ignores_non_passing_chosen_records():
     result = PL.audit_classify(d, inputs.deps, [NID], [NID])
     assert result.misses == () and result.learned == {}
     assert result.previously_deferred == 0 and result.failed == 0
+
+
+def _moved_test_module_case(archived):
+    """A test module every run imported at collection (ambient) is gone."""
+    gone = "tests/test_gone.py"
+    lib = FI(scopes=[SC("f", body="b1")])
+    test_fi = FI(scopes=[SC("test_f")])
+    gone_fi = FI(scopes=[SC("test_g")])
+    vb = VB()
+    index = IDX({
+        LIB: PF(LIB, "d", lib),
+        TEST: PF(TEST, "dt", test_fi, test=True),
+    })
+    node = NODE(vb, TEST + "::test_f", TEST, "r1", funcs=[(LIB, "f")])
+    node_gone = NODE(vb, gone + "::test_g", gone, "r1", funcs=[(LIB, "f")])
+    run = RUN(vb, "r1", {LIB: "d", TEST: "dt", gone: "dg-old"},
+              ambient=CT(vb, mods=[gone]))
+    deps = SNAP(vb, [run], [node, node_gone])
+    inputs = INP(index, deps,
+                 versions={"d": lib, "dt": test_fi, "dg-old": gone_fi},
+                 changed=(gone,))
+    if archived:
+        inputs = replace(inputs, archived=frozenset({gone}))
+    return node, _plan(inputs)
+
+
+def test_a_test_module_moved_into_the_archive_defers_nothing():
+    # Smoke finding (optimize O10.3): `git mv` of a test file into
+    # tests_archive/ deferred 7431 tests as g-shared via the moved module.
+    # An archive move is no input change: nothing is selected or deferred.
+    node, d = _moved_test_module_case(archived=True)
+    assert node.nodeid not in d.tiers
+    assert d.selected == 0 and d.files == () and d.whole_files == ()
+
+
+def test_a_plain_deleted_test_module_still_defers_its_ambient_users():
+    # Pins the conservative rule the archive exception must not widen: a
+    # deleted (not archived) imported module is shared import-time state.
+    node, d = _moved_test_module_case(archived=False)
+    _assert_t2(d, node.nodeid, "g-shared", "tests/test_gone.py")

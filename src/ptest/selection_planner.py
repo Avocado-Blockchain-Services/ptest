@@ -527,7 +527,9 @@ def plan(inputs):
     conditional_mode = inputs.conditional
     # Spec R9 - deferral is measured since the gate, so every diff-derived
     # input uses the union; the precise clauses stay on the stale sets.
-    changed_all = set(inputs.changed) | set(inputs.since_gate)
+    # O10.3: a test file moved into tests_archive/ is no input change.
+    archived = frozenset(getattr(inputs, "archived", ()) or ())
+    changed_all = (set(inputs.changed) | set(inputs.since_gate)) - archived
     changed_py = {c for c in changed_all if c.endswith(".py")}
     nonpy_paths = sorted(c for c in changed_all if not c.endswith(".py"))
     nonpy_changed = bool(nonpy_paths)
@@ -541,6 +543,8 @@ def plan(inputs):
         basemap = _baseline_map(run, vocabulary)
         stale_py, stale_data = _stale_sets(index, basemap,
                                            inputs.data_digests)
+        stale_py -= archived
+        stale_data -= archived
         stale_of[rid] = (basemap, stale_py, stale_data)
         sig_of[rid] = _signature(stale_py, basemap, stale_data)
 
