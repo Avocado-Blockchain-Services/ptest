@@ -21,8 +21,15 @@
 - `ptest guide optimize` prints the recipe for the agent. The agent guide
   gains one line: the advice is for the user, never start the session. Run
   `ptest rules --apply` to get the new guide line.
-- No behaviour change without a session and without
-  `tests_archive/ARCHIVE.md`.
+- Smoke-tested on real sessions (ptest's own 8,509-test suite and a client
+  monorepo child). Fixes from that: covered lines of a session's after runs
+  add up (race branches no longer blame a good speed commit); a test file
+  moved into the archive no longer defers the suite through the dependency
+  planner; empty directories left by a restore are no archive; the worklist
+  splits a folder that holds the whole suite into files; the recipe says to
+  edit test files only.
+- No behaviour change without a session, except that a project's own
+  unclaimed `tests_archive/` directory is now invisible to selection.
 
 ## 0.9.1
 

@@ -329,3 +329,31 @@ Each item names its clause; expected values come from this spec, not from the co
 13. **Smoke, real sessions end to end** (recorded in the release notes): one on ptest's own suite and one
     on a dedicated worktree of a client monorepo child, each from `--start` to the finish line with one
     kill-and-resume on the way. Both need the user's go-ahead for the night.
+
+## O18. Amendments from the smoke sessions (2026-12-16)
+
+Found by driving real sessions on ptest's own suite (8,509 tests), recorded here so the spec matches the
+release.
+
+1. **After runs add up.** `after.lines.json` is the union of the covered lines of every after run in the
+   session. Race and retry branches (an exit race, a zombie, an `already-exists` race) were covered before
+   and missed by one after run, and the status blamed a good speed commit. Sound because O9.5 forbids
+   measured source changes, so line numbers stay comparable.
+2. **Unexplained lines are not "restore".** A finish with lost lines and nothing left to restore says
+   `optimize finished: lost lines no archived test explains (often race branches)`. The recipe says to
+   rerun once before reverting a speed commit for them.
+3. **The run cap ends every round.** Lost lines at the third after run finish the session even inside
+   the restore round at an unchanged commit (it could ask for a fourth run before).
+4. **Planner invisibility.** A recorded test file moved into `tests_archive/` is no input change for the
+   dependency planner either: a move deferred 7,431 tests as shared import-time state via the moved
+   module. A plain deletion keeps the conservative rule.
+5. **Empty directories are no archive.** A restore by `git mv` leaves empty directories (git tracks none);
+   they no longer refuse `--start` or `--done prune`. An entry named `ARCHIVE.md` of any type still counts.
+6. **Worklist wording.** Prune groups say `up to X s if the slower tests are true duplicates` and that the
+   same code is not the same check; a folder holding half the reducible time across several files is
+   listed by file (ptest keeps every test in one folder).
+7. **Recipe.** Edit test files only (a source hook makes before and after not comparable, so such a test
+   is left slow with that reason); faster means under 80%; archive only in prune; how to archive one
+   function; revert before the restore commit.
+8. **Revert list.** The commits offered for unexplained lines are the speed commits only (those not
+   touching `tests_archive/`); diffs use `--no-renames` so a renamed measured file still refuses.
