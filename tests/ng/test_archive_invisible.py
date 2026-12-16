@@ -252,6 +252,41 @@ def test_choose_plan_still_selects_a_real_change_next_to_an_archive_move(case):
     assert plan.files == ("tests/test_b.py",)
 
 
+_MOVE_G = C.Change(old="tests/g/test_0.py", new="tests_archive/tests/g/test_0.py", kind="renamed")
+_EDIT_SRC = C.Change(old="src/a.py", new="src/a.py", kind="modified")
+_GZ = (("tests/g/test_0.py", "tests/g/test_1.py")
+       + tuple(f"tests/z/test_{n}.py" for n in range(8)))
+
+
+def _gz_groups(g_tests):
+    return (C.Group(name="g", sources=("src",), tests=g_tests),
+            C.Group(name="z", sources=("src/z",), tests=("tests/z",)))
+
+
+def test_choose_plan_broad_group_never_reselects_the_moved_test(case):
+    plan = _static(case, [_MOVE_G, _EDIT_SRC], files=_GZ, groups=_gz_groups(("tests/g",)))
+    assert plan.execution == "selected"
+    assert plan.files == ("tests/g/test_1.py",)
+
+
+def test_choose_plan_always_prefix_never_reselects_the_moved_test(case):
+    plan = _static(case, [_MOVE_G, _EDIT_SRC], files=_GZ,
+                   groups=_gz_groups(("tests/g/test_1.py",)), always=("tests/g",))
+    assert plan.execution == "selected"
+    assert plan.files == ("tests/g/test_1.py",)
+
+
+def test_choose_plan_prior_failure_in_the_moved_test_is_not_selected(case):
+    config = case.config(selection=replace(_policy(), groups=_gz_groups(("tests/g",))))
+    history = replace(_history(case, config, _GZ), obligations=(C.Obligation(
+        file="tests/g/test_0.py", test_id="tests/g/test_0.py::test_a", sequence=1,
+        source_digest=None, compatibility=None, reason="failed"),))
+    snap = replace(case.snapshot(changes=(_MOVE_G,)), baseline_head="a" * 40)
+    plan = choose_plan(config, snap, history, case.request())
+    assert "tests/g/test_0.py" not in plan.files
+    assert plan.execution == "full"
+
+
 def test_choose_plan_config_wins_over_hiding(case):
     claimed = dict(always=(), ignored_inputs=("tests_archive",))
     plan = _static(case, [C.Change(old="tests/test_a.py", new="tests_archive/tests/test_a.py",

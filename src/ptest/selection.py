@@ -172,12 +172,19 @@ def choose_plan(config: C.Config, snapshot: C.InputSnapshot,
     if any(ob.file is None or ob.test_id is None for ob in history.obligations):
         return _full(request, snapshot, "full-gate-obligation", "whole-gate obligation remains")
     inventory = {record.file for record in baseline.inventory.tests}
+    claimed = archive.claimed_by_config(config)
+    if not claimed:
+        # A test moved into tests_archive/ no longer exists at its old path;
+        # no group, always prefix or obligation may bring it back (O10.3).
+        inventory -= {change.old for change in snapshot.changes
+                      if change.old is not None and change.new is not None
+                      and archive.is_archive_path(change.new)
+                      and not archive.is_archive_path(change.old)}
     selected: set[str] = set()
     for obligation in history.obligations:
         if obligation.file not in inventory:
             return _full(request, snapshot, "prior-failure", "failed test is absent from inventory")
         selected.add(obligation.file)
-    claimed = archive.claimed_by_config(config)
     for change in snapshot.changes:
         if change.kind not in {"added", "modified", "deleted", "renamed", "untracked", "ignored"}:
             return _full(request, snapshot, "unknown-input", "unclassified source change")
