@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0
 
 - `ptest optimize`: a guided cleanup of a slow suite, started only by the
   user (`ptest optimize --start [--budget H]`, 0.5 to 24 hours, default 4;
