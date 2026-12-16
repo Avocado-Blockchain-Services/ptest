@@ -16,10 +16,12 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import archive as _archive
 from . import contracts as C
 from .adapters.pytest import reject_unowned_controls, require_python_launcher
 from .adapters.vitest import VITEST_ENTRY, VITEST_EXCLUSIVE_NOTE
 from .files import read_regular
+from .optimize_ids import VITEST_TEST_FILE_RE as _VITEST_TEST_RE
 from .review_context import (
     _CompiledGlob,
     _MAX_BRACE_EXPANSIONS,
@@ -97,7 +99,6 @@ _FULL_SESSIONFINISH_HOOKS = frozenset({
 })
 _HOOK_RE = re.compile(r"^(?:async\s+)?def\s+(pytest_[a-z_]+)\s*\(")
 _SHORT_N_RE = re.compile(r"^-[qvxslhVfd]*n")
-_VITEST_TEST_RE = re.compile(r"\.(test|spec)\.(ts|tsx|js|jsx|mts|cts|mjs|cjs)$")
 
 FACT_KEYS: tuple[str, ...] = (
     "project", "runner", "runs", "runs_reason", "runs_fix",
@@ -1096,15 +1097,21 @@ def _walk_bases(root: Path, test_root: str) -> list[Path]:
 
 
 def iter_candidates(root: Path, test_root: str, kind: C.RunnerKind,
-                    budget: list) -> object:
+                    budget: list, *,
+                    config: C.Config | None = None) -> object:
     """Yield candidate test paths in selection order, deduped and bounded.
 
     The single selection shared by the executability example and the smoke
     candidate: name shape, vitest exclude/include globs, the Playwright
     testDir, ``@playwright/test`` imports, and src-first ordering under a
-    dot root. ``budget`` is the shared ``[remaining]`` entry counter.
+    dot root. ``budget`` is the shared ``[remaining]`` entry counter. For
+    vitest, hidden archive paths are skipped when the checkout holds an
+    archive the config does not claim (R9.2); pytest candidates are
+    unchanged.
     """
     filters = _vitest_filters(root) if kind is C.RunnerKind.VITEST else None
+    skip_archive = kind is C.RunnerKind.VITEST \
+        and _archive.ignore_dir(root, config) is not None
     seen: set[str] = set()
     visited: set[str] = set()
     for base in _walk_bases(root, test_root):
@@ -1118,6 +1125,8 @@ def iter_candidates(root: Path, test_root: str, kind: C.RunnerKind,
             if rel in seen:
                 continue
             seen.add(rel)
+            if skip_archive and _archive.is_archive_path(rel):
+                continue
             name = Path(rel).name
             if kind is C.RunnerKind.PYTEST:
                 if name.startswith("test_") and name.endswith(".py") \
@@ -1127,8 +1136,10 @@ def iter_candidates(root: Path, test_root: str, kind: C.RunnerKind,
                 yield rel
 
 
-def _example_test(root: Path, test_root: str, kind: C.RunnerKind) -> str | None:
-    for rel in iter_candidates(root, test_root, kind, [_MAX_WALK_ENTRIES]):
+def _example_test(root: Path, test_root: str, kind: C.RunnerKind, *,
+                  config: C.Config | None = None) -> str | None:
+    for rel in iter_candidates(root, test_root, kind, [_MAX_WALK_ENTRIES],
+                               config=config):
         return str(rel)
     return None
 
@@ -1149,7 +1160,7 @@ def check_config(config: C.Config, *, project: str = ".") -> Executability:
     roots = config.runner.test_roots
     first_root = roots[0] if roots else "."
     if kind is C.RunnerKind.PYTEST or kind is C.RunnerKind.VITEST:
-        example = _example_test(root, first_root, kind)
+        example = _example_test(root, first_root, kind, config=config)
 
     if kind is C.RunnerKind.PYTEST:
         try:

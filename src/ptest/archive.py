@@ -8,7 +8,6 @@ follows a link, runs pytest or spawns a process.
 """
 from __future__ import annotations
 
-import ast
 import os
 import re
 import stat
@@ -18,8 +17,8 @@ from pathlib import Path
 
 from . import contracts as C
 from . import files as safe_files
+from .optimize_ids import ARCHIVE_DIR, PYTEST_RULES, IdRules
 
-ARCHIVE_DIR = "tests_archive"
 ARCHIVE_FILE = "ARCHIVE.md"
 ARCHIVE_MAX_BYTES = 1024 * 1024
 ARCHIVE_MAX_ROWS = 20_000
@@ -27,15 +26,16 @@ ARCHIVE_MAX_ENTRIES = 20_000
 REASONS = ("duplicate-of", "covers-nothing-unique", "tests-removed-code")
 
 _TEST_FILE_MAX_BYTES = 4 * 1024 * 1024
-_ID_MAX_CHARS = 1024
 _TEXT_MAX_CHARS = 200
 _HEADER = ("id", "cluster", "time", "reason", "covering test")
 _SEPARATOR = re.compile(r":?-{3,}:?")
 _TIME = re.compile(r"\d{1,6}(?:\.\d{1,3})?")
-_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_SEGMENT_BAD = re.compile(r"[\s|:\[\]\\/\x00-\x1f\x7f]")
-_LEFT_SLOW = re.compile(r"- (\S+) left-slow: (.*)")
 _LEFT_SLOW_HEADING = "## Left slow"
+
+
+def _rules(rules: IdRules | None) -> IdRules:
+    """The runner's id rules; None means pytest (0.10.0 behaviour)."""
+    return PYTEST_RULES if rules is None else rules
 
 
 # -- path predicates -------------------------------------------------------
@@ -184,21 +184,6 @@ class ArchiveError(Exception):
         self.line = line
 
 
-def _valid_id(text: str) -> bool:
-    if not text or len(text) > _ID_MAX_CHARS:
-        return False
-    file, *names = text.split("::")
-    if len(names) > 3 or not all(_NAME.fullmatch(name) for name in names):
-        return False
-    if not file.endswith(".py") or file.startswith("/"):
-        return False
-    segments = file.split("/")
-    if any(not part or part in (".", "..") or _SEGMENT_BAD.search(part)
-           for part in segments):
-        return False
-    return not is_archive_path(file)
-
-
 def _printable(text: str) -> bool:
     return 1 <= len(text) <= _TEXT_MAX_CHARS and text.isprintable()
 
@@ -210,10 +195,11 @@ def _cells(line: str) -> list[str] | None:
     return [cell.strip() for cell in stripped[1:-1].split("|")]
 
 
-def _row(cells: list[str], number: int) -> ArchiveRow:
+def _row(cells: list[str], number: int, rules: IdRules) -> ArchiveRow:
     test_id, cluster, time, reason, covering = cells
-    if not _valid_id(test_id):
-        raise ArchiveError("row id is not a safe test id", number)
+    problem = rules.row_id_problem(test_id)
+    if problem is not None:
+        raise ArchiveError(problem, number)
     if not _printable(cluster):
         raise ArchiveError("row cluster must be 1-200 printable characters", number)
     if not _TIME.fullmatch(time):
@@ -221,11 +207,11 @@ def _row(cells: list[str], number: int) -> ArchiveRow:
     duplicate_of = None
     if reason.startswith("duplicate-of "):
         duplicate_of = reason[len("duplicate-of "):]
-        if not _valid_id(duplicate_of):
+        if not rules.valid_ref_id(duplicate_of):
             raise ArchiveError("duplicate-of names an unsafe test id", number)
     elif reason not in REASONS[1:]:
         raise ArchiveError("row reason is not one of the three known reasons", number)
-    if covering and not _valid_id(covering):
+    if covering and not rules.valid_ref_id(covering):
         raise ArchiveError("covering test is not a safe test id", number)
     if reason != "tests-removed-code" and not covering:
         raise ArchiveError("row needs a covering test", number)
@@ -236,8 +222,12 @@ def _row(cells: list[str], number: int) -> ArchiveRow:
                       covering=covering or None, line=number)
 
 
-def parse(raw: bytes) -> Archive:
-    """The strict grammar of design 2.2; every refusal is an ``ArchiveError``."""
+def parse(raw: bytes, *, rules: IdRules | None = None) -> Archive:
+    """The strict grammar of design 2.2; every refusal is an ``ArchiveError``.
+
+    ``rules`` is the runner's id rules; None means pytest (0.10.0 results).
+    """
+    resolved = _rules(rules)
     if not isinstance(raw, (bytes, bytearray)):
         raise ArchiveError("ARCHIVE.md is not bytes")
     if len(raw) > ARCHIVE_MAX_BYTES:
@@ -273,7 +263,7 @@ def parse(raw: bytes) -> Archive:
         cells = _cells(lines[index])
         if cells is None or len(cells) != 5:
             raise ArchiveError("a row needs exactly 5 cells", index + 1)
-        row = _row(cells, index + 1)
+        row = _row(cells, index + 1, resolved)
         if row.test_id in seen:
             raise ArchiveError("a test id appears twice", index + 1)
         if len(rows) >= ARCHIVE_MAX_ROWS:
@@ -290,24 +280,24 @@ def parse(raw: bytes) -> Archive:
         while index < count:
             line = lines[index]
             if line.strip():
-                found = _LEFT_SLOW.fullmatch(line.rstrip())
-                if found is None or not _valid_id(found.group(1)):
+                found = resolved.split_left_slow(line)
+                if found is None:
                     raise ArchiveError("a left-slow item is not '- <id> left-slow: <why>'",
                                        index + 1)
-                if not _printable(found.group(2)):
+                if not _printable(found[1]):
                     raise ArchiveError("a left-slow reason must be 1-200 printable characters",
                                        index + 1)
-                if found.group(1) in slow_seen:
+                if found[0] in slow_seen:
                     raise ArchiveError("a left-slow id appears twice", index + 1)
-                slow_seen.add(found.group(1))
-                left_slow.append(LeftSlow(found.group(1), found.group(2), index + 1))
+                slow_seen.add(found[0])
+                left_slow.append(LeftSlow(found[0], found[1], index + 1))
             index += 1
     elif index < count:
         raise ArchiveError("only '## Left slow' may follow the table", index + 1)
     return Archive(rows=tuple(rows), left_slow=tuple(left_slow))
 
 
-def load(project_root: Path) -> Archive | None:
+def load(project_root: Path, *, rules: IdRules | None = None) -> Archive | None:
     """None when ``tests_archive/`` does not exist; ``ArchiveError`` when it is unsafe."""
     root = Path(project_root)
     try:
@@ -326,71 +316,51 @@ def load(project_root: Path) -> Archive | None:
                                       ARCHIVE_MAX_BYTES + 1)
     except (C.Problem, OSError, ValueError):
         raise ArchiveError("ARCHIVE.md is missing or not a regular file") from None
-    return parse(raw)
+    return parse(raw, rules=rules)
 
 
 # -- ids -------------------------------------------------------------------
 
-def _file_of(test_id: str) -> str:
-    return test_id.split("::", 1)[0]
-
-
-def _claims_id(row_id: str, function_id: str) -> bool:
-    return function_id == row_id or function_id.startswith(row_id + "::")
-
-
-def covers(archive: Archive, test_id: str) -> bool:
-    """A row archives this node id (by function id, class or whole file)."""
-    function_id = C.selection_function_id(test_id)
-    return any(_claims_id(row.test_id, function_id) for row in archive.rows)
-
-
-def is_left_slow(archive: Archive, test_id: str) -> bool:
-    function_id = C.selection_function_id(test_id)
-    return any(_claims_id(item.test_id, function_id) for item in archive.left_slow)
-
-
-def _is_test_file(name: str) -> bool:
-    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
-
-
-def _tests_of(project_root: Path, original: str) -> tuple[str, ...] | None:
-    """Test ids of one archived file read with ``ast``; None when unreadable."""
+def _read_tests(project_root: Path, original: str,
+                rules: IdRules) -> tuple[str, ...] | None:
+    """Test ids of one archived file; None when unreadable or whole-file."""
     try:
         raw = safe_files.read_regular(Path(project_root), archived_path(original),
                                       _TEST_FILE_MAX_BYTES + 1)
-        if len(raw) > _TEST_FILE_MAX_BYTES:
-            return None
-        tree = ast.parse(raw, filename=original)
-    except (C.Problem, OSError, ValueError, SyntaxError, RecursionError, MemoryError):
+    except (C.Problem, OSError, ValueError):
         return None
-    found: list[str] = []
-
-    def walk_class(node: ast.ClassDef, prefix: str, depth: int) -> None:
-        for item in node.body:
-            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) \
-                    and item.name.startswith("test"):
-                found.append(f"{prefix}::{item.name}")
-            elif isinstance(item, ast.ClassDef) and item.name.startswith("Test") and depth < 2:
-                walk_class(item, f"{prefix}::{item.name}", depth + 1)
-
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
-                and node.name.startswith("test"):
-            found.append(f"{original}::{node.name}")
-        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-            walk_class(node, f"{original}::{node.name}", 1)
-    return tuple(found)
+    if len(raw) > _TEST_FILE_MAX_BYTES:
+        return None
+    return rules.tests_in_file(raw, original)
 
 
-def archived_ids(project_root: Path, archive: Archive) -> tuple[str, ...]:
-    """Sorted function-level ids the rows archive (statically, no pytest)."""
+def covers(archive: Archive, test_id: str, *,
+           rules: IdRules | None = None) -> bool:
+    """A row archives this node id (by function id, class or whole file)."""
+    resolved = _rules(rules)
+    function_id = resolved.function_id(test_id)
+    return any(resolved.claims(row.test_id, function_id) for row in archive.rows)
+
+
+def is_left_slow(archive: Archive, test_id: str, *,
+                 rules: IdRules | None = None) -> bool:
+    resolved = _rules(rules)
+    function_id = resolved.function_id(test_id)
+    return any(resolved.claims(item.test_id, function_id)
+               for item in archive.left_slow)
+
+
+def archived_ids(project_root: Path, archive: Archive, *,
+                 rules: IdRules | None = None) -> tuple[str, ...]:
+    """Sorted ids the rows archive: non-file rows as they are, file rows
+    expanded through the runner's id rules (or the row itself)."""
+    resolved = _rules(rules)
     ids: set[str] = set()
     for row in archive.rows:
-        if "::" in row.test_id:
+        if resolved.file_of(row.test_id) != row.test_id:
             ids.add(row.test_id)
             continue
-        tests = _tests_of(project_root, row.test_id)
+        tests = _read_tests(Path(project_root), row.test_id, resolved)
         ids.update(tests if tests else (row.test_id,))
     return tuple(sorted(ids))
 
@@ -436,10 +406,15 @@ def _walk(project_root: Path) -> tuple[set[str], list[str], bool]:
 
 
 def check(project_root: Path, archive: Archive | None, *,
-          failed: Collection[str] = ()) -> tuple[str, ...]:
-    """Violations V1-V7 of design 2.2, sorted. ``None`` archive is valid."""
+          failed: Collection[str] = (),
+          rules: IdRules | None = None) -> tuple[str, ...]:
+    """Violations V1-V7 of design 2.2, sorted. ``None`` archive is valid.
+
+    ``rules`` is the runner's id rules; None means pytest (0.10.0 results).
+    """
     if archive is None:
         return ()
+    resolved = _rules(rules)
     root = Path(project_root)
     regular, bad, too_many = _walk(root)
     violations: set[str] = set()
@@ -447,25 +422,31 @@ def check(project_root: Path, archive: Archive | None, *,
         violations.add(f"archive entry is not a regular file: {rel}")
     if too_many:
         violations.add("archive holds too many files")
+    test_files: set[str] = set()
+    for rel in regular:
+        if rel != ARCHIVE_FILE and resolved.is_test_file(rel.rsplit("/", 1)[-1]):
+            test_files.add(rel)
+    frozen = frozenset(test_files)
     tests_by_file: dict[str, tuple[str, ...] | None] = {}
     for rel in regular:
-        name = rel.rsplit("/", 1)[-1]
         if rel == ARCHIVE_FILE:
             continue
-        if name == "conftest.py":
-            violations.add(f"conftest.py must stay out of the archive: {rel}")
-        elif _is_test_file(name):
-            tests_by_file[rel] = _tests_of(root, rel)
+        violation = resolved.entry_violation(rel, frozen)
+        if violation is not None:
+            violations.add(violation)
+        if rel in test_files:
+            tests_by_file[rel] = _read_tests(root, rel, resolved)
     row_ids = tuple(row.test_id for row in archive.rows)
-    file_rows = {row_id for row_id in row_ids if "::" not in row_id}
+    file_rows = {row_id for row_id in row_ids
+                 if resolved.file_of(row_id) == row_id}
     for row_id in row_ids:
-        path = _file_of(row_id)
+        path = resolved.file_of(row_id)
         if path not in regular:
             violations.add(f"row has no archived file: {row_id}")
             continue
         tests = tests_by_file.get(path)
-        if "::" in row_id and tests is not None \
-                and not any(_claims_id(row_id, test) for test in tests):
+        if resolved.file_of(row_id) != row_id and tests is not None \
+                and not any(resolved.claims(row_id, test) for test in tests):
             violations.add(f"row names no test in its file: {row_id}")
     for path, tests in tests_by_file.items():
         if not tests:
@@ -475,18 +456,18 @@ def check(project_root: Path, archive: Archive | None, *,
         if path in file_rows:
             continue
         for test in tests:
-            if not any(_claims_id(row_id, test) for row_id in row_ids):
+            if not any(resolved.claims(row_id, test) for row_id in row_ids):
                 violations.add(f"archived test has no row: {test}")
     for item in failed:
         if not isinstance(item, str):
             continue
-        function_id = C.selection_function_id(item)
-        if any(_claims_id(row_id, function_id) for row_id in row_ids):
+        function_id = resolved.function_id(item)
+        if any(resolved.claims(row_id, function_id) for row_id in row_ids):
             violations.add(f"archived test failed in this session: {function_id}")
     for row in archive.rows:
         if row.covering is None:
             continue
-        path = _file_of(row.covering)
+        path = resolved.file_of(row.covering)
         if is_archive_path(path) or not _is_regular(root / path):
             violations.add(f"covering test is not in the suite: {row.covering}")
     return tuple(sorted(violations))

@@ -91,7 +91,8 @@ def _safe_root(test_root: str) -> bool:
 
 
 def _collect(root: Path, test_roots: tuple[str, ...],
-             kind: C.RunnerKind) -> list[tuple[int, str]]:
+             kind: C.RunnerKind, *,
+             config: C.Config | None = None) -> list[tuple[int, str]]:
     """(size, project-relative path) of candidate test files, bounded.
 
     Uses the shared executability selection, so the smoke candidate and
@@ -104,7 +105,8 @@ def _collect(root: Path, test_roots: tuple[str, ...],
     for test_root in test_roots:
         if not _safe_root(test_root):
             continue
-        for rel in _exec_check.iter_candidates(root, test_root, kind, budget):
+        for rel in _exec_check.iter_candidates(root, test_root, kind, budget,
+                                              config=config):
             if rel in seen:
                 continue
             seen.add(rel)
@@ -149,7 +151,8 @@ def _read_text(root: Path, rel: str) -> str | None:
 
 
 def choose_candidate(root: Path, kind: C.RunnerKind,
-                     test_roots: tuple[str, ...]) -> str | None:
+                     test_roots: tuple[str, ...], *,
+                     config: C.Config | None = None) -> str | None:
     """Smallest fixture-free test file under the test roots, or None.
 
     Pure static inspection: no model, no subprocess, no project import.
@@ -160,7 +163,7 @@ def choose_candidate(root: Path, kind: C.RunnerKind,
         return None
     if not isinstance(root, Path):
         raise TypeError("choose_candidate requires a Path root")
-    entries = sorted(_collect(root, tuple(test_roots), kind))
+    entries = sorted(_collect(root, tuple(test_roots), kind, config=config))
     scanned = 0
     deferred: list[str] = []
     for _size, rel in entries:
@@ -230,7 +233,7 @@ def _plan_for_config(project: str, config: C.Config, root: Path,
         # plan stays runnable so TTY init can offer to run setup first.
         setup_argv = tuple(config.setup.argv)
     candidate = choose_candidate(
-        root, config.runner.kind, config.runner.test_roots)
+        root, config.runner.kind, config.runner.test_roots, config=config)
     if candidate is None:
         roots = ", ".join(config.runner.test_roots) or "."
         return SmokePlan(

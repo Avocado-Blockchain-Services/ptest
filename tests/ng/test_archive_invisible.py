@@ -17,7 +17,9 @@ import pytest
 
 from ptest import archive as A
 from ptest import contracts as C
+from ptest import executability as E
 from ptest import impact as I
+from ptest import init_smoke as SMOKE
 from ptest import selection_ingest as ING
 from ptest import selection_planner as PL
 from ptest import source_index as SX
@@ -541,3 +543,144 @@ def test_ingest_with_a_claiming_predicate_keeps_the_archive(tmp_path):
                        hidden=lambda path: False)
     assert "tests_archive/tests/test_b.py::test_b" in run.nodes
     assert any(A.is_archive_path(p) for p in _all_paths(run))
+
+
+# --- vitest archive invisibility (R9.2, R10, R20 row 10) -------------------
+#
+# One test per already-correct site pins the hiding for kind vitest: the
+# candidate selection, the smoke candidate, source.snapshot, choose_plan,
+# impact.plan, the planner and ingest. The count estimate
+# (operations.estimate_test_count) belongs to T5 with the rest of that file.
+
+VITEST_A = "test('a', () => {});\n"
+
+
+def _vitest_config(test_roots=("src",)):
+    return C.Config(
+        runner=C.RunnerConfig(kind=C.RunnerKind.VITEST, launcher=("node",),
+                              test_roots=test_roots),
+        setup=None, resources=C.ResourceConfig(),
+        selection=C.SelectionPolicy(enabled=False, closed_inputs=False),
+        project_id="ab" * 16)
+
+
+def _vitest_tree_with_archive(root):
+    write_file(root / "src/a.test.ts", VITEST_A + "const extra = 1;\n")
+    write_file(root / "tests_archive/ARCHIVE.md", ARCHIVE_MD)
+    write_file(root / "tests_archive/src/old.test.ts", VITEST_A)
+
+
+def test_iter_candidates_skips_hidden_archive_for_vitest(tmp_path):
+    _vitest_tree_with_archive(tmp_path)
+    config = _vitest_config()
+    found = list(E.iter_candidates(
+        tmp_path, ".", C.RunnerKind.VITEST, [200], config=config))
+    assert "src/a.test.ts" in found
+    assert "tests_archive/src/old.test.ts" not in found
+
+
+def test_iter_candidates_without_archive_md_hides_nothing(tmp_path):
+    _vitest_tree_with_archive(tmp_path)
+    (tmp_path / "tests_archive/ARCHIVE.md").unlink()
+    config = _vitest_config()
+    found = list(E.iter_candidates(
+        tmp_path, ".", C.RunnerKind.VITEST, [200], config=config))
+    assert "src/a.test.ts" in found
+    assert "tests_archive/src/old.test.ts" in found
+
+
+def test_iter_candidates_claimed_archive_is_not_skipped(tmp_path):
+    _vitest_tree_with_archive(tmp_path)
+    config = _vitest_config(test_roots=("tests_archive",))
+    found = list(E.iter_candidates(
+        tmp_path, "tests_archive", C.RunnerKind.VITEST, [100], config=config))
+    assert "tests_archive/src/old.test.ts" in found
+
+
+def test_choose_candidate_skips_hidden_archive_for_vitest(tmp_path):
+    _vitest_tree_with_archive(tmp_path)
+    config = _vitest_config()
+    assert (SMOKE.choose_candidate(tmp_path, C.RunnerKind.VITEST, (".",),
+                                   config=config) == "src/a.test.ts")
+
+
+def test_snapshot_digest_ignores_archive_in_a_vitest_layout(case):
+    domain = case.domain()
+    files = {"src/a.test.ts": VITEST_A, "package.json": "{}\n",
+             "tests_archive/ARCHIVE.md": ARCHIVE_MD,
+             "tests_archive/src/old.test.ts": VITEST_A}
+    root = init_git_repo(domain.root / "repo", files=files, message="initial")
+    ensure_fingerprint_key(domain)
+    config = _config(case, domain)
+    before = snapshot(domain, config, None, None)
+    assert before.digest is not None and before.clean
+    write_file(root / "tests_archive/src/old.test.ts", "test('o2', () => {});\n")
+    after = snapshot(domain, config, None, None)
+    assert after.digest == before.digest
+    assert after.clean and after.changes == ()
+
+
+def test_choose_plan_vitest_move_into_archive_selects_nothing(case):
+    files = ("src/a.test.ts", "src/b.test.ts", "src/c.test.ts")
+    plan = _static(case, [C.Change(old="src/a.test.ts",
+                                   new="tests_archive/src/a.test.ts",
+                                   kind="renamed")], files=files)
+    assert plan.execution == "none"
+    assert plan.reasons[0].code == "no-tests-needed"
+
+
+def test_impact_plan_vitest_move_into_archive_is_not_a_change(tmp_path):
+    files = {"package.json": '{"name": "x"}\n', "src/a.test.ts": VITEST_A}
+    root = init_git_repo(tmp_path, files=files)
+    (root / "tests_archive/src").mkdir(parents=True)
+    git(root, "mv", "src/a.test.ts", "tests_archive/src/a.test.ts")
+    verdict = _impact(root, _vitest_config())
+    assert verdict.kind == "none"
+    assert verdict.changed == ()
+
+
+def test_planner_never_selects_an_archived_vitest_node():
+    vb = VB()
+    nodeid = "tests_archive/src/a.test.ts"
+    lib = "pkg/lib.py"
+    index = IDX({lib: PF(lib, "d", FI(scopes=[SC("f")]))})
+    run = RUN(vb, "r1", {lib: "d"}, compat="other-configuration")
+    node = NODE(vb, nodeid, nodeid, "r1", outcome="failed", funcs=[(lib, "f")])
+    decision = PL.plan(INP(index, SNAP(vb, [run], [node])))
+    assert decision.files == () and decision.deselect == ()
+    assert decision.selected == 0 and decision.recorded == 0
+    assert nodeid not in decision.tiers
+
+
+def _vitest_deps_payload(pid):
+    paths = ["src/a.test.ts", "pkg/a.ts", "tests_archive/src/old.test.ts"]
+    ctx = lambda **kw: {"functions": kw.get("funcs", []), "modules": kw.get("modules", []),
+                        "data": kw.get("data", []), "opaque": False}
+    return {
+        "format": ING.DEPS_FORMAT, "run_id": RUN_ID, "role": "controller", "worker_id": None,
+        "pid": pid, "python": [3, 12], "recording": True, "inactive_reason": None,
+        "workers": [], "overflow": False, "tamper": False, "deselect": "none", "deselected": 0,
+        "paths": paths, "functions": [[1, "f", 10]],
+        "ambient": ctx(), "fixtures": [],
+        "nodes": [
+            {"nodeid": "src/a.test.ts", "outcome": "passed", "fixtures": [],
+             **ctx(funcs=[0], modules=[0, 1])},
+            {"nodeid": "tests_archive/src/old.test.ts", "outcome": "passed",
+             "fixtures": [], **ctx(funcs=[0])},
+        ]}
+
+
+def test_ingest_drops_hidden_vitest_node_ids(tmp_path):
+    reports = tmp_path / "reports"
+    reports.mkdir(mode=0o700, exist_ok=True)
+    report = reports / ("native-a001-" + "ef" * 16 + ".json")
+    path = Path(f"{report}{ING.DEPS_INFIX}100")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, json.dumps(_vitest_deps_payload(100)).encode())
+    finally:
+        os.close(fd)
+    run = ING.read_run(report, run_id=RUN_ID, expected_workers=1)
+    assert run.complete
+    assert set(run.nodes) == {"src/a.test.ts"}
+    assert not any(A.is_archive_path(p) for p in _all_paths(run))
