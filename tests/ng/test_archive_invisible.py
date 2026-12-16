@@ -1,0 +1,508 @@
+"""Invisibility of ``tests_archive/`` in snapshot, static plan, impact plan, index, planner, ingest.
+
+Oracle: spec ptest optimize O10.3 (archive content is never an input, a test
+moved into the archive selects nothing, the config naming the directory wins),
+O17.9 (deleting the archive triggers nothing) and design.md 2.2 "Invisibility".
+Real temporary git repositories, in process; no pytest run.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from ptest import archive as A
+from ptest import contracts as C
+from ptest import impact as I
+from ptest import selection_ingest as ING
+from ptest import selection_planner as PL
+from ptest import source_index as SX
+from ptest.selection import choose_plan
+from ptest.source import ensure_fingerprint_key
+from ptest.source import snapshot as _snapshot
+from support import git, init_git_repo, write_file
+from test_selection_planner import IDX, INP, PF, FI, NODE, RUN, SC, SNAP, VB
+
+ARCHIVE_MD = "# Archived tests\n\n| id | cluster | time | reason | covering test |\n|---|---|---|---|---|\n"
+TEST_A = "def test_a():\n    assert True\n"
+TEST_B = "def test_b():\n    assert True\n"
+
+
+def snapshot(*args, **kwargs):
+    kwargs.setdefault("runtime_identity", "a" * 64)
+    return _snapshot(*args, **kwargs)
+
+
+def _repo(case, extra=None):
+    domain = case.domain()
+    files = {"src/a.py": "one\n", "tests/test_a.py": TEST_A, "tests/test_b.py": TEST_B}
+    files.update(extra or {})
+    root = init_git_repo(domain.root / "repo", files=files, message="initial")
+    ensure_fingerprint_key(domain)
+    return domain, root
+
+
+def _config(case, domain, **selection):
+    checkout = case.checkout(domain)
+    object.__setattr__(checkout, "root", domain.root / "repo")
+    policy = C.SelectionPolicy(enabled=True, closed_inputs=True,
+                               input_roots=("src", "tests"), **selection)
+    return case.config(checkout=checkout, selection=policy)
+
+
+def _changes(snap):
+    return [(c.old, c.new, c.kind) for c in snap.changes]
+
+
+# --- source.snapshot (O10.3, O17.9) -------------------------------------------
+
+def test_tracked_archive_changes_never_move_the_digest(case):
+    domain, root = _repo(case, {"tests_archive/ARCHIVE.md": ARCHIVE_MD,
+                                "tests_archive/tests/test_old.py": TEST_A})
+    config = _config(case, domain)
+    before = snapshot(domain, config, None, None)
+    assert before.digest is not None and before.clean
+    assert not any(f.path.startswith("tests_archive") for f in before.files)
+
+    write_file(root / "tests_archive/tests/test_old.py", "def test_old():\n    assert 1\n")
+    write_file(root / "tests_archive/tests/test_new.py", TEST_B)
+    write_file(root / "tests_archive/data.bin", b"\x00\x01")
+    git(root, "add", "tests_archive/tests/test_new.py")
+    edited = snapshot(domain, config, None, None)
+    assert edited.digest == before.digest
+    assert edited.compatibility == before.compatibility
+    assert edited.clean and edited.changes == () and edited.limitations == ()
+
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "edit archive")
+    committed = snapshot(domain, config, None, None)
+    assert committed.digest == before.digest and committed.clean
+
+    git(root, "rm", "-rq", "tests_archive")
+    git(root, "commit", "-qm", "approve")
+    removed = snapshot(domain, config, None, None)
+    assert removed.digest == before.digest and removed.clean
+    assert removed.limitations == ()
+
+
+def test_committed_archive_edit_is_no_change_since_a_base(case):
+    domain, root = _repo(case, {"tests_archive/ARCHIVE.md": ARCHIVE_MD})
+    config = _config(case, domain)
+    base = git(root, "rev-parse", "HEAD")
+    write_file(root / "tests_archive/tests/test_x.py", TEST_A)
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "archive")
+    snap = snapshot(domain, config, None, base)
+    assert snap.changes == () and snap.clean
+
+
+def test_untracked_and_ignored_archive_files_are_not_inputs(case):
+    domain, root = _repo(case)
+    write_file(root / ".gitignore", "tests_archive/cache/\n")
+    git(root, "add", ".gitignore")
+    git(root, "commit", "-qm", "ignore")
+    config = _config(case, domain)
+    before = snapshot(domain, config, None, None)
+    write_file(root / "tests_archive/tests/test_x.py", TEST_A)
+    write_file(root / "tests_archive/cache/blob.dat", b"x" * 64)
+    after = snapshot(domain, config, None, None)
+    assert after.digest == before.digest
+    assert after.clean and after.changes == () and after.limitations == ()
+
+
+def test_git_mv_into_archive_is_a_renamed_change(case):
+    domain, root = _repo(case)
+    config = _config(case, domain)
+    (root / "tests_archive/tests").mkdir(parents=True)
+    git(root, "mv", "tests/test_a.py", "tests_archive/tests/test_a.py")
+    snap = snapshot(domain, config, None, None)
+    assert _changes(snap) == [("tests/test_a.py", "tests_archive/tests/test_a.py", "renamed")]
+    assert all(not f.path.startswith("tests_archive") for f in snap.files)
+
+
+def test_plain_mv_into_archive_is_a_renamed_change(case):
+    domain, root = _repo(case)
+    config = _config(case, domain)
+    write_file(root / "tests_archive/tests/test_a.py", TEST_A)
+    (root / "tests/test_a.py").unlink()
+    snap = snapshot(domain, config, None, None)
+    assert _changes(snap) == [("tests/test_a.py", "tests_archive/tests/test_a.py", "renamed")]
+    assert not snap.clean
+
+
+def test_move_into_archive_with_edited_content_is_still_renamed(case):
+    """Git reports delete + add when the moved file no longer resembles the original."""
+    domain, root = _repo(case)
+    config = _config(case, domain)
+    base = git(root, "rev-parse", "HEAD")
+    git(root, "rm", "-q", "tests/test_a.py")
+    write_file(root / "tests_archive/tests/test_a.py", "# archived\n" + "x = 1\n" * 40)
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "archive a")
+    assert "R" not in git(root, "diff", "--raw", "--find-renames", base, "HEAD").split()[4][:1]
+    snap = snapshot(domain, config, None, base)
+    assert ("tests/test_a.py", "tests_archive/tests/test_a.py", "renamed") in _changes(snap)
+    assert all(not (c.old or "").startswith("tests_archive") for c in snap.changes)
+    assert not any(c.kind == "deleted" and c.old == "tests/test_a.py" for c in snap.changes)
+
+
+def test_plain_deletion_stays_deleted(case):
+    domain, root = _repo(case)
+    config = _config(case, domain)
+    (root / "tests/test_a.py").unlink()
+    snap = snapshot(domain, config, None, None)
+    assert _changes(snap) == [("tests/test_a.py", None, "deleted")]
+
+
+def test_deletion_with_an_unrelated_archive_file_stays_deleted(case):
+    domain, root = _repo(case, {"tests_archive/tests/test_b.py": TEST_B})
+    config = _config(case, domain)
+    (root / "tests/test_a.py").unlink()
+    snap = snapshot(domain, config, None, None)
+    assert _changes(snap) == [("tests/test_a.py", None, "deleted")]
+
+
+def test_moving_a_test_back_out_of_the_archive_is_an_added_file(case):
+    domain, root = _repo(case, {"tests_archive/tests/test_c.py": TEST_A})
+    config = _config(case, domain)
+    git(root, "mv", "tests_archive/tests/test_c.py", "tests/test_c.py")
+    snap = snapshot(domain, config, None, None)
+    assert _changes(snap) == [(None, "tests/test_c.py", "added")]
+
+
+def test_config_claiming_the_archive_hides_nothing(case):
+    domain, root = _repo(case, {"tests_archive/tests/test_old.py": TEST_A})
+    config = _config(case, domain, ignored_inputs=("tests_archive",))
+    before = snapshot(domain, config, None, None)
+    assert any(f.path == "tests_archive/tests/test_old.py" for f in before.files)
+    write_file(root / "tests_archive/tests/test_old.py", "def test_old():\n    pass\n")
+    after = snapshot(domain, config, None, None)
+    assert after.digest != before.digest
+    assert ("tests_archive/tests/test_old.py", "tests_archive/tests/test_old.py", "modified") in _changes(after)
+
+
+# --- selection.choose_plan -----------------------------------------------------
+
+def _policy():
+    return C.SelectionPolicy(
+        enabled=True, closed_inputs=True, input_roots=("src", "tests"),
+        full_triggers=("pyproject.toml",),
+        groups=(C.Group(name="t", sources=("src",), tests=("tests",)),))
+
+
+_FILES = ("tests/test_a.py", "tests/test_b.py", "tests/test_c.py")
+
+
+def _history(case, config, files=_FILES):
+    old = case.history(with_baseline=True).baseline
+    return C.HistoryView(baseline=C.Baseline(
+        run_id=old.run_id, head=old.head, input_digest=old.input_digest,
+        compatibility="test-compat-v1", inventory=case.inventory(files, outcome="passed"),
+        policy_digest=hashlib.sha256(repr(config.selection).encode()).hexdigest(),
+        created_at=old.created_at))
+
+
+def _static(case, changes, files=_FILES, **policy_over):
+    config = case.config(selection=replace(_policy(), **policy_over))
+    snap = replace(case.snapshot(changes=tuple(changes)), baseline_head="a" * 40)
+    return choose_plan(config, snap, _history(case, config, files), case.request())
+
+
+def test_choose_plan_rename_into_archive_selects_nothing(case):
+    plan = _static(case, [C.Change(old="tests/test_a.py", new="tests_archive/tests/test_a.py",
+                                   kind="renamed")])
+    assert plan.execution == "none"
+    assert plan.reasons[0].code == "no-tests-needed"
+
+
+def test_choose_plan_plain_deletion_of_an_inventory_test_is_unchanged(case):
+    plan = _static(case, [C.Change(old="tests/test_a.py", new=None, kind="deleted")])
+    assert plan.execution == "full"
+    assert plan.reasons[0].code == "incomplete-inventory"
+
+
+def test_choose_plan_archive_paths_are_never_unknown_input(case):
+    for kind, old, new in (("added", None, "tests_archive/x/test_z.py"),
+                           ("modified", "tests_archive/ARCHIVE.md", "tests_archive/ARCHIVE.md"),
+                           ("untracked", None, "tests_archive/tests/test_z.py"),
+                           ("deleted", "tests_archive/tests/test_old.py", None)):
+        plan = _static(case, [C.Change(old=old, new=new, kind=kind)])
+        assert plan.execution == "none", (kind, plan.reasons)
+
+
+def test_choose_plan_deleting_the_whole_archive_selects_nothing(case):
+    plan = _static(case, [
+        C.Change(old="tests_archive/ARCHIVE.md", new=None, kind="deleted"),
+        C.Change(old="tests_archive/tests/test_a.py", new=None, kind="deleted")])
+    assert plan.execution == "none"
+
+
+def test_choose_plan_still_selects_a_real_change_next_to_an_archive_move(case):
+    narrow = (C.Group(name="t", sources=("src",), tests=("tests/test_b.py",)),)
+    files = _FILES + ("tests/test_d.py", "tests/test_e.py", "tests/test_f.py")
+    plan = _static(case, [
+        C.Change(old="tests/test_a.py", new="tests_archive/tests/test_a.py", kind="renamed"),
+        C.Change(old="src/a.py", new="src/a.py", kind="modified")],
+        files=files, groups=narrow)
+    assert plan.execution == "selected"
+    assert plan.files == ("tests/test_b.py",)
+
+
+def test_choose_plan_config_wins_over_hiding(case):
+    claimed = dict(always=(), ignored_inputs=("tests_archive",))
+    plan = _static(case, [C.Change(old="tests/test_a.py", new="tests_archive/tests/test_a.py",
+                                   kind="renamed")], **claimed)
+    assert plan.execution == "full"
+    assert plan.reasons[0].code == "incomplete-inventory"
+
+
+def test_choose_plan_full_trigger_naming_the_archive_wins(case):
+    plan = _static(case, [C.Change(old=None, new="tests_archive/conftest.py", kind="added")],
+                   full_triggers=("tests_archive/conftest.py",))
+    assert plan.execution == "full"
+    assert plan.reasons[0].code == "policy-changed"
+
+
+# --- impact.plan (static plan, O10.3) ------------------------------------------
+
+def _impact_config(**selection):
+    sel = {"enabled": True, "closed_inputs": False}
+    sel.update(selection)
+    return C.Config(
+        runner=C.RunnerConfig(kind=C.RunnerKind.PYTEST, launcher=("uv",), test_roots=("tests",)),
+        setup=None, resources=C.ResourceConfig(), selection=C.SelectionPolicy(**sel),
+        project_id="ab" * 16)
+
+
+def _impact_repo(tmp_path):
+    files = {"pkg/__init__.py": "", "pkg/lib.py": "VALUE = 1\n",
+             "tests/test_a.py": "from pkg.lib import VALUE\n\ndef test_a():\n    assert VALUE\n"}
+    for n in range(3):
+        files[f"tests/test_x{n}.py"] = "def test_x():\n    assert True\n"
+    init_git_repo(tmp_path, files=files)
+    return tmp_path
+
+
+def _impact(root, config, base=None):
+    changed = I.changed_files(root, I.Base(sha=base, label="x"))
+    return I.plan(root, root, config, changed)
+
+
+def test_impact_plan_move_into_archive_is_not_a_change(tmp_path):
+    root = _impact_repo(tmp_path)
+    (root / "tests_archive/tests").mkdir(parents=True)
+    git(root, "mv", "tests/test_a.py", "tests_archive/tests/test_a.py")
+    verdict = _impact(root, _impact_config())
+    assert verdict.kind == "none"
+    assert verdict.changed == ()
+
+
+def test_impact_plan_unstaged_move_is_not_a_change(tmp_path):
+    root = _impact_repo(tmp_path)
+    write_file(root / "tests_archive/tests/test_a.py", "def test_a():\n    pass\n")
+    (root / "tests/test_a.py").unlink()
+    verdict = _impact(root, _impact_config())
+    assert verdict.kind == "none" and verdict.changed == ()
+
+
+def test_impact_plan_plain_deletion_keeps_todays_result(tmp_path):
+    root = _impact_repo(tmp_path)
+    (root / "tests/test_a.py").unlink()
+    verdict = _impact(root, _impact_config())
+    assert "tests/test_a.py" in verdict.changed
+
+
+def test_impact_plan_deleting_the_archive_is_not_a_change(tmp_path):
+    root = _impact_repo(tmp_path)
+    write_file(root / "tests_archive/ARCHIVE.md", ARCHIVE_MD)
+    write_file(root / "tests_archive/tests/test_old.py", TEST_A)
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "archive")
+    base = git(root, "rev-parse", "HEAD~1")
+    git(root, "rm", "-rq", "tests_archive")
+    verdict = _impact(root, _impact_config(), base)
+    assert verdict.kind == "none" and verdict.changed == ()
+
+
+def test_impact_plan_archive_edits_in_a_commit_range_are_not_changes(tmp_path):
+    root = _impact_repo(tmp_path)
+    base = git(root, "rev-parse", "HEAD")
+    write_file(root / "tests_archive/tests/test_old.py", TEST_A)
+    write_file(root / "tests_archive/ARCHIVE.md", ARCHIVE_MD)
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "archive")
+    verdict = _impact(root, _impact_config(), base)
+    assert verdict.kind == "none" and verdict.changed == ()
+
+
+def test_impact_plan_config_naming_the_archive_hides_nothing(tmp_path):
+    root = _impact_repo(tmp_path)
+    write_file(root / "tests_archive/tests/test_old.py", TEST_A)
+    config = _impact_config(input_roots=("tests_archive",))
+    verdict = _impact(root, config)
+    assert "tests_archive/tests/test_old.py" in verdict.changed
+
+
+def test_impact_relevant_paths_drop_hidden_and_moved_paths(tmp_path):
+    root = _impact_repo(tmp_path)
+    write_file(root / "tests_archive/tests/test_a.py", "def test_a():\n    pass\n")
+    (root / "tests/test_a.py").unlink()
+    kept = I.relevant_paths(root, root, _impact_config(),
+                            ["tests/test_a.py", "tests_archive/tests/test_a.py", "pkg/lib.py"])
+    assert kept == frozenset({"pkg/lib.py"})
+
+
+def test_impact_moved_conftest_still_triggers(tmp_path):
+    root = _impact_repo(tmp_path)
+    write_file(root / "tests/conftest.py", "X = 1\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "conftest")
+    write_file(root / "tests_archive/tests/conftest.py", "X = 1\n")
+    (root / "tests/conftest.py").unlink()
+    assert _impact(root, _impact_config()).kind == "full"
+
+
+# --- index walk ---------------------------------------------------------------
+
+def _tree(root):
+    write_file(root / "pkg/lib.py", "VALUE = 1\n")
+    write_file(root / "tests/test_a.py", TEST_A)
+    write_file(root / "tests_archive/tests/test_old.py", TEST_A)
+    write_file(root / "tests_archive/helper.py", "X = 1\n")
+
+
+def test_iter_python_files_skips_the_archive(tmp_path):
+    _tree(tmp_path)
+    assert sorted(SX.iter_python_files(tmp_path)) == ["pkg/lib.py", "tests/test_a.py"]
+    assert sorted(SX.iter_python_files(tmp_path, _impact_config())) == ["pkg/lib.py", "tests/test_a.py"]
+
+
+def test_iter_python_files_with_a_claiming_config_walks_the_archive(tmp_path):
+    _tree(tmp_path)
+    config = _impact_config(input_roots=("tests_archive",))
+    assert "tests_archive/tests/test_old.py" in set(SX.iter_python_files(tmp_path, config))
+
+
+def test_nested_directory_named_like_the_archive_is_walked(tmp_path):
+    _tree(tmp_path)
+    write_file(tmp_path / "pkg/tests_archive/mod.py", "Y = 1\n")
+    assert "pkg/tests_archive/mod.py" in set(SX.iter_python_files(tmp_path))
+
+
+def test_build_project_index_never_indexes_the_archive(tmp_path):
+    _tree(tmp_path)
+    index = SX.build_project_index(tmp_path, _impact_config(), key=None, cache=None)
+    assert set(index.files) == {"pkg/lib.py", "tests/test_a.py"}
+    assert index.test_files == frozenset({"tests/test_a.py"})
+
+
+def test_build_project_index_with_a_claiming_config_indexes_it(tmp_path):
+    _tree(tmp_path)
+    index = SX.build_project_index(
+        tmp_path, _impact_config(input_roots=("tests_archive",)), key=None, cache=None)
+    assert "tests_archive/tests/test_old.py" in index.files
+
+
+def test_engine_digests_skip_the_archive(tmp_path):
+    from ptest import selection_engine as E
+    _tree(tmp_path)
+    digests = E._current_digests(b"k" * 32, tmp_path, None)
+    assert set(digests) == {"pkg/lib.py", "tests/test_a.py"}
+    claimed = E._current_digests(b"k" * 32, tmp_path, None,
+                                 config=_impact_config(input_roots=("tests_archive",)))
+    assert "tests_archive/tests/test_old.py" in claimed
+
+
+# --- planner ------------------------------------------------------------------
+
+def test_planner_never_selects_or_escalates_for_an_archived_node():
+    vb = VB()
+    test_file = "tests_archive/tests/test_b.py"
+    nodeid = test_file + "::test_b"
+    lib = "pkg/lib.py"
+    index = IDX({lib: PF(lib, "d", FI(scopes=[SC("f")])),
+                 "tests/test_a.py": PF("tests/test_a.py", "dt", FI(scopes=[SC("test_a")]),
+                                       test=True)})
+    run = RUN(vb, "r1", {lib: "d", "tests/test_a.py": "dt"}, compat="other-configuration")
+    node = NODE(vb, nodeid, test_file, "r1", outcome="failed", funcs=[(lib, "f")])
+    decision = PL.plan(INP(index, SNAP(vb, [run], [node])))
+    assert decision.files == () and decision.deselect == () and decision.whole_files == ()
+    assert decision.selected == 0 and decision.recorded == 0
+    assert nodeid not in decision.tiers
+    assert all(item[0] != nodeid for item in decision.fallbacks)
+
+
+def test_planner_node_whose_file_moved_to_the_archive_is_not_selected():
+    vb = VB()
+    nodeid = "tests/test_gone.py::test_g"
+    lib = "pkg/lib.py"
+    index = IDX({lib: PF(lib, "d", FI(scopes=[SC("f")]))})
+    run = RUN(vb, "r1", {lib: "d"})
+    node = NODE(vb, nodeid, "tests/test_gone.py", "r1", outcome="failed", funcs=[(lib, "f")])
+    decision = PL.plan(INP(index, SNAP(vb, [run], [node])))
+    assert decision.files == () and decision.selected == 0
+    assert nodeid not in decision.tiers
+
+
+# --- ingest -------------------------------------------------------------------
+
+RUN_ID = "ab" * 16
+
+
+def _deps_payload(pid):
+    paths = ["tests/test_a.py", "pkg/a.py", "tests_archive/tests/test_b.py", "tests_archive/d.json"]
+    ctx = lambda **kw: {"functions": kw.get("funcs", []), "modules": kw.get("modules", []),
+                        "data": kw.get("data", []), "opaque": False}
+    return {
+        "format": ING.DEPS_FORMAT, "run_id": RUN_ID, "role": "controller", "worker_id": None,
+        "pid": pid, "python": [3, 12], "recording": True, "inactive_reason": None,
+        "workers": [], "overflow": False, "tamper": False, "deselect": "none", "deselected": 0,
+        "paths": paths, "functions": [[1, "f", 10], [2, "g", 5]],
+        "ambient": ctx(), "fixtures": [],
+        "nodes": [
+            {"nodeid": "tests/test_a.py::test_one", "outcome": "passed", "fixtures": [],
+             **ctx(funcs=[0, 1], modules=[0, 2], data=[3])},
+            {"nodeid": "tests_archive/tests/test_b.py::test_b", "outcome": "passed",
+             "fixtures": [], **ctx(funcs=[1])},
+        ]}
+
+
+def _write_report(tmp_path, pid=100):
+    reports = tmp_path / "reports"
+    reports.mkdir(mode=0o700, exist_ok=True)
+    report = reports / ("native-a001-" + "ef" * 16 + ".json")
+    path = Path(f"{report}{ING.DEPS_INFIX}{pid}")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, json.dumps(_deps_payload(pid)).encode())
+    finally:
+        os.close(fd)
+    return report
+
+
+def _all_paths(run):
+    vocab = run.vocabulary
+    return set(vocab.paths)
+
+
+def test_ingest_drops_hidden_node_ids_and_dependency_paths(tmp_path):
+    run = ING.read_run(_write_report(tmp_path), run_id=RUN_ID, expected_workers=1)
+    assert run.complete
+    assert set(run.nodes) == {"tests/test_a.py::test_one"}
+    assert not any(A.is_archive_path(p) for p in _all_paths(run))
+    node = run.nodes["tests/test_a.py::test_one"]
+    assert not node.deps.opaque
+    names = {run.vocabulary.paths[i] for i in node.deps.modules}
+    assert names == {"tests/test_a.py"}
+    assert len(node.deps.data) == 0
+
+
+def test_ingest_with_a_claiming_predicate_keeps_the_archive(tmp_path):
+    run = ING.read_run(_write_report(tmp_path), run_id=RUN_ID, expected_workers=1,
+                       hidden=lambda path: False)
+    assert "tests_archive/tests/test_b.py::test_b" in run.nodes
+    assert any(A.is_archive_path(p) for p in _all_paths(run))

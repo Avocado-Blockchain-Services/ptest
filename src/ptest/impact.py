@@ -14,6 +14,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from . import archive
 from . import contracts as C
 from .monorepo import _git_blob, worktree_changed_files
 from .selection import _matches, non_input_outputs
@@ -289,8 +290,13 @@ def _is_ignored(path: str, selection, test_roots: tuple = ()) -> bool:
     return False
 
 
-def _iter_py_files(project_root: Path):
-    """Yield project-relative posix paths of .py files, no symlink follow."""
+def _iter_py_files(project_root: Path, config: C.Config | None = None):
+    """Yield project-relative posix paths of .py files, no symlink follow.
+
+    ``tests_archive/`` at the project root is skipped unless ``config``
+    names it (O10.3).
+    """
+    skip_archive = archive.is_hidden(config, archive.ARCHIVE_DIR)
     stack = [project_root]
     while stack:
         current = stack.pop()
@@ -304,6 +310,9 @@ def _iter_py_files(project_root: Path):
             if entry.is_dir():
                 if entry.name.startswith(".") or entry.name in _SKIP_DIRS \
                         or entry.name.endswith(".egg-info"):
+                    continue
+                if skip_archive and current == project_root \
+                        and entry.name == archive.ARCHIVE_DIR:
                     continue
                 stack.append(entry)
             elif entry.is_file() and entry.name.endswith(".py"):
@@ -415,6 +424,19 @@ def _read_text(path: Path) -> str | None:
         return None
 
 
+def _archived(project_root: Path, config: C.Config, path: str) -> bool:
+    """A path ``tests_archive/`` takes out of every changed set (O10.3): the
+    archive itself, or a test moved into it. A trigger file never counts as
+    moved, so a ``conftest.py`` that leaves the suite still forces a full run."""
+    if archive.is_hidden(config, path):
+        return True
+    basename = path.rsplit("/", 1)[-1]
+    if _is_trigger_basename(basename) \
+            or _matches(path, tuple(config.selection.full_triggers)):
+        return False
+    return archive.moved_to_archive(project_root, path)
+
+
 def _split_scoped(project_root: Path, config: C.Config,
                   scoped: list[str]) -> tuple[list[str], list[str], int]:
     """Split project-relative, non-output paths into (relevant, noted, dropped).
@@ -469,7 +491,9 @@ def relevant_paths(top: Path, project_root: Path, config: C.Config,
             under.append(path)
         elif path == prefix or path.startswith(prefix + "/"):
             under.append(path[len(prefix) + 1:])
-    scoped = [path for path in sorted(set(under)) if not _is_output(path)]
+    scoped = [path for path in sorted(set(under))
+              if not _is_output(path)
+              and not _archived(project_root, config, path)]
     relevant, _, _ = _split_scoped(project_root, config, scoped)
     return frozenset(relevant)
 
@@ -527,7 +551,7 @@ def plan(top: Path | None, project_root: Path, config: C.Config,
     dropped = 0
     scoped: list[str] = []
     for path in sorted(under):
-        if _is_output(path):
+        if _is_output(path) or _archived(project_root, config, path):
             dropped += 1
         else:
             scoped.append(path)
@@ -563,7 +587,7 @@ def plan(top: Path | None, project_root: Path, config: C.Config,
         return _plan_with_index(project_root, config, changed, dropped,
                                 relevant, direct, seeds, index)
     verdict = _legacy_tail(project_root, selection, test_roots, changed,
-                           dropped, relevant)
+                           dropped, relevant, config)
     return replace(verdict, relevant=relevant_now)
 
 
@@ -669,7 +693,8 @@ def _plan_with_index(project_root: Path, config: C.Config,
 
 def _legacy_tail(project_root: Path, selection, test_roots: tuple,
                  changed: tuple[str, ...], dropped: int,
-                 relevant: list[str]) -> Impact:
+                 relevant: list[str],
+                 config: C.Config | None = None) -> Impact:
     """Byte-exact 0.4 verdicts, used only when the index is incomplete."""
     direct: set[str] = set()
     seeds: list[str] = []
@@ -698,14 +723,14 @@ def _legacy_tail(project_root: Path, selection, test_roots: tuple,
         seeds.append(path)
 
     total = 0
-    for rel in _iter_py_files(project_root):
+    for rel in _iter_py_files(project_root, config):
         if _is_test_file(rel, test_roots):
             total += 1
 
     via: set[str] = set()
     if seeds:
         py_files: list[str] = []
-        for rel in _iter_py_files(project_root):
+        for rel in _iter_py_files(project_root, config):
             py_files.append(rel)
             if len(py_files) > MAX_SCAN_FILES:
                 return Impact(kind="full", changed=changed, ignored=dropped,

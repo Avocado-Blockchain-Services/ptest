@@ -34,6 +34,7 @@ import stat
 import time
 from pathlib import Path
 
+from . import archive
 from . import contracts as C
 from . import progress
 from . import render
@@ -1327,8 +1328,10 @@ def _after_run(*, domain, config, project_id, run_id, report_path,
     # (engine.cleanup, next to stack_dumps.cleanup), so every outcome —
     # including ones that never reach here — removes them.
     try:
-        run = ingest.read_run(Path(report_path), run_id=run_id,
-                              expected_workers=int(expected_workers))
+        run = ingest.read_run(
+            Path(report_path), run_id=run_id,
+            expected_workers=int(expected_workers),
+            hidden=lambda path: archive.is_hidden(config, path))
     except Exception:
         run = None
     _fill_sink(sink, run)
@@ -1473,9 +1476,10 @@ def _run_data_paths(run) -> frozenset:
                      and C.selection_data_path(paths[pid]))
 
 
-def _current_digests(key: bytes, project_root, run) -> dict:
+def _current_digests(key: bytes, project_root, run, config=None) -> dict:
     """Keyed digests of every .py file and recorded data path (None when
-    a path cannot be read; such contexts record opaque)."""
+    a path cannot be read; such contexts record opaque). ``tests_archive/``
+    is not walked unless ``config`` names it (O10.3)."""
     digests: dict[str, str | None] = {}
     try:
         source_index = _source_index()
@@ -1485,7 +1489,7 @@ def _current_digests(key: bytes, project_root, run) -> dict:
     if source_index is not None:
         try:
             python_files = list(
-                source_index.iter_python_files(root))
+                source_index.iter_python_files(root, config))
         except Exception:
             python_files = []
         for rel in python_files:
@@ -1578,7 +1582,7 @@ def _ingest_run(run, domain, config, project_id, run_id, key,
             audit = _self_audit(run, store, key, project_root, config,
                                 compatibility, verbose, quiet)
         try:
-            digests = _current_digests(key, project_root, run)
+            digests = _current_digests(key, project_root, run, config)
         except Exception:
             digests = {}
         try:

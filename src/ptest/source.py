@@ -24,6 +24,7 @@ import time
 import tomllib
 from pathlib import Path
 
+from . import archive
 from . import contracts as C
 from . import files as safe_files
 from .files import create_exclusive, read_regular, validate_private_file
@@ -280,6 +281,34 @@ def _raw_changes(raw: bytes) -> tuple[C.Change, ...]:
                                kind={b"A": "added", b"M": "modified", b"D": "deleted",
                                      b"R": "renamed"}[code]))
     return tuple(result)
+
+
+def _hide_archive(changes: tuple[C.Change, ...], hidden, known: set[str]) -> tuple[C.Change, ...]:
+    """Make ``tests_archive/`` invisible to change classification (O10.3).
+
+    A move into the archive is one ``renamed`` change (``P`` -> its archive
+    path) also when Git reports a delete plus an add; a move back out is a
+    plain ``added`` file; every other change that touches only hidden paths
+    is dropped. ``known`` holds the hidden paths present in the checkout or
+    delivered by a change.
+    """
+    result: list[C.Change] = []
+    for change in changes:
+        old_hidden = change.old is not None and hidden(change.old)
+        new_hidden = change.new is not None and hidden(change.new)
+        if not old_hidden and not new_hidden:
+            if (change.kind == "deleted" and change.old is not None
+                    and archive.archived_path(change.old) in known):
+                result.append(C.Change(old=change.old,
+                                       new=archive.archived_path(change.old),
+                                       kind="renamed"))
+            else:
+                result.append(change)
+        elif new_hidden and change.old is not None and not old_hidden:
+            result.append(change)
+        elif old_hidden and change.new is not None and not new_hidden:
+            result.append(C.Change(old=None, new=change.new, kind="added"))
+    return tuple(dict.fromkeys(result))
 
 
 def _committed_changes(root: Path, scan: _Scan, older: str, newer: str,
@@ -1133,6 +1162,11 @@ def snapshot(domain: C.DomainPaths | None, config: C.Config, baseline: C.Baselin
             index_args += ("--", *pathspec)
         indexed = _git(git_root, scan, *index_args)
         tracked = {_scoped_path(path): value for path, value in _index(indexed).items()}
+        hidden = ((lambda _path: False) if archive.claimed_by_config(config)
+                  else archive.is_archive_path)
+        archive_files = {path for path in tracked if hidden(path)}
+        tracked = {path: value for path, value in tracked.items()
+                   if path not in archive_files}
         object_format = _git(git_root, scan, "rev-parse", "--show-object-format").strip().decode("ascii")
         staged = _scoped_changes(_staged_changes(git_root, scan, head, pathspec))
         untracked_args = ("ls-files", "--others", "--exclude-standard", "-z")
@@ -1140,7 +1174,9 @@ def snapshot(domain: C.DomainPaths | None, config: C.Config, baseline: C.Baselin
             untracked_args += ("--", *pathspec)
         untracked_raw = _git(git_root, scan, *untracked_args)
         untracked = {_scoped_path(_path(path)) for path in _records(untracked_raw)}
+        archive_files |= {path for path in untracked if hidden(path)}
         untracked = {path for path in untracked
+                     if not hidden(path)
                      if not _is_non_input_output(config, path)
                      and not is_bytecode_path(path)}
         ignored_args = ("ls-files", "--others", "--ignored", "--exclude-standard", "-z")
@@ -1150,7 +1186,9 @@ def snapshot(domain: C.DomainPaths | None, config: C.Config, baseline: C.Baselin
         ignored_all = set()
         for raw_path in _records(ignored_raw):
             path = _scoped_path(_path(raw_path))
-            if (not _is_non_input_output(config, path)
+            if hidden(path):
+                archive_files.add(path)
+            elif (not _is_non_input_output(config, path)
                     and not is_bytecode_path(path)):
                 ignored_all.add(path)
         declared_ignored = {path for path in ignored_all
@@ -1273,6 +1311,10 @@ def snapshot(domain: C.DomainPaths | None, config: C.Config, baseline: C.Baselin
             *(C.Change(old=None, new=path, kind="untracked") for path in sorted(untracked)),
             *(C.Change(old=None, new=path, kind="ignored", size=oversized.get(path))
               for path in sorted(undeclared_ignored | oversized.keys())))))
+        known = archive_files | {change.new for change in (*changes, *working)
+                                 if change.new is not None and hidden(change.new)}
+        changes = _hide_archive(changes, hidden, known)
+        working = _hide_archive(working, hidden, known)
         changes = tuple(dict.fromkeys((*changes, *working)))
         if mode_changed:
             raise _Unavailable("file mode differs from Git index")

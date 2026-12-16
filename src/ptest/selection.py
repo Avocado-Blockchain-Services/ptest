@@ -5,6 +5,7 @@ import functools
 import hashlib
 from dataclasses import replace
 
+from . import archive
 from . import contracts as C
 
 
@@ -176,10 +177,24 @@ def choose_plan(config: C.Config, snapshot: C.InputSnapshot,
         if obligation.file not in inventory:
             return _full(request, snapshot, "prior-failure", "failed test is absent from inventory")
         selected.add(obligation.file)
+    claimed = archive.claimed_by_config(config)
     for change in snapshot.changes:
-        paths = tuple(path for path in (change.old, change.new) if path is not None)
         if change.kind not in {"added", "modified", "deleted", "renamed", "untracked", "ignored"}:
             return _full(request, snapshot, "unknown-input", "unclassified source change")
+        if not claimed and any(archive.is_archive_path(path)
+                               for path in (change.old, change.new)):
+            # tests_archive/ is never an input (O10.3). A test moved into it
+            # selects nothing; only a visible old path can still be a trigger.
+            if change.old is not None and not archive.is_archive_path(change.old) \
+                    and _matches(change.old, policy.full_triggers + (".ptest.toml",)):
+                return _full(request, snapshot, "policy-changed", "full-trigger input changed")
+            if change.new is not None and not archive.is_archive_path(change.new):
+                paths = (change.new,)
+                change = C.Change(old=None, new=change.new, kind="added")
+            else:
+                continue
+        else:
+            paths = tuple(path for path in (change.old, change.new) if path is not None)
         if change.kind in {"deleted", "renamed"} and paths and paths[0] in inventory:
             return _full(request, snapshot, "incomplete-inventory", "inventory test was deleted or renamed")
         for path in paths:

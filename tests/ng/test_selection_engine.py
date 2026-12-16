@@ -226,7 +226,7 @@ class FakeSourceIndex:
         self.builds.append(("ensure_cached", cache))
         return 0
 
-    def iter_python_files(self, project_root):
+    def iter_python_files(self, project_root, config=None):
         return iter(())
 
     def read_source(self, project_root, rel):
@@ -287,7 +287,7 @@ class FakeIngest:
         self.bindings = []
         self.rewrites = []
 
-    def read_run(self, report_path, *, run_id, expected_workers):
+    def read_run(self, report_path, *, run_id, expected_workers, hidden=None):
         return self._run
 
     def write_deselect_binding(self, report_path, run_id, nodeids):

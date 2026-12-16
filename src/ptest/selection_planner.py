@@ -23,6 +23,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from ptest import archive
 from ptest import contracts as C
 
 _DEFINITION_KINDS = ("def", "class", "import", "assign")
@@ -692,6 +693,8 @@ def plan(inputs):
         if not recs:
             continue
         test_file = recs[0].test_file
+        if test_file not in test_set and archive.is_archive_path(test_file):
+            continue  # tests_archive/ is no input: never selected, never escalated
         usable = []
         saw_compat = False
         for rec in recs:

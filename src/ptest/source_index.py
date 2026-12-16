@@ -30,6 +30,7 @@ import sys
 import types
 from pathlib import Path
 
+from . import archive as _archive
 from . import contracts as C
 from . import impact as _impact
 
@@ -677,9 +678,15 @@ def decode_index(blob: bytes) -> C.FileIndex | None:
 
 # -- project walk ----------------------------------------------------------
 
-def iter_python_files(project_root: Path):
-    """Yield project-relative posix paths of .py files (impact's walk)."""
-    stack = [Path(project_root)]
+def iter_python_files(project_root: Path, config: C.Config | None = None):
+    """Yield project-relative posix paths of .py files (impact's walk).
+
+    ``tests_archive/`` at the project root is never walked unless ``config``
+    names it (O10.3).
+    """
+    root = Path(project_root)
+    skip_archive = _archive.is_hidden(config, _archive.ARCHIVE_DIR)
+    stack = [root]
     while stack:
         current = stack.pop()
         try:
@@ -693,6 +700,9 @@ def iter_python_files(project_root: Path):
                 if entry.name.startswith(".") \
                         or entry.name in _impact._SKIP_DIRS \
                         or entry.name.endswith(".egg-info"):
+                    continue
+                if skip_archive and current == root \
+                        and entry.name == _archive.ARCHIVE_DIR:
                     continue
                 stack.append(entry)
             elif entry.is_file() and entry.name.endswith(".py"):
@@ -1008,7 +1018,7 @@ def build_project_index(project_root: Path, config: C.Config, *,
     """Index the project once: one cache get_many, at most one put_many."""
     root = Path(project_root)
     test_roots = tuple(config.runner.test_roots)
-    rels = list(iter_python_files(root))
+    rels = list(iter_python_files(root, config))
     if len(rels) > _impact.MAX_SCAN_FILES:
         # Past the cap no digest is computed, but the single get_many call
         # still happens so one build is one cache round trip.

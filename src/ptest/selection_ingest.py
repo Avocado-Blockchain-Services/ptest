@@ -21,6 +21,7 @@ import re
 import stat
 from pathlib import Path
 
+from . import archive
 from . import contracts as C
 from . import files
 from .contracts import (
@@ -35,6 +36,7 @@ from .contracts import (
     selection_empty_context,
     selection_ids,
     selection_nodeid_safe,
+    selection_test_file,
     selection_normalize_qualname,
 )
 
@@ -306,6 +308,39 @@ def _parse_file(payload: object, *, pid: int, run_id: str) -> dict | None:
             "inactive_reason": inactive}
 
 
+def _drop_hidden(item: dict, hidden) -> dict:
+    """Remove archive content from one parsed file (O10.3).
+
+    Hidden paths leave every function, module and data set, hidden node ids
+    are not recorded, and lazy edges touching a hidden path are dropped.
+    Nothing becomes opaque: the archive is simply not part of the project.
+    """
+    paths = item["paths"]
+    gone = {num for num, path in enumerate(paths) if hidden(path)}
+    if not gone:
+        return item
+    gone_funcs = {num for num, (path_idx, _q, _l) in enumerate(item["functions"])
+                  if path_idx in gone}
+
+    def clean(ctx: dict) -> dict:
+        return {**ctx,
+                "functions": [n for n in ctx["functions"] if n not in gone_funcs],
+                "modules": [n for n in ctx["modules"] if n not in gone],
+                "data": [n for n in ctx["data"] if n not in gone]}
+
+    def edge_ok(ref: tuple) -> bool:
+        kind, num = ref
+        return num not in (gone_funcs if kind == "f" else gone)
+
+    return {**item,
+            "ambient": clean(item["ambient"]),
+            "fixtures": [clean(entry) for entry in item["fixtures"]],
+            "nodes": [clean(entry) for entry in item["nodes"]
+                      if not hidden(selection_test_file(entry["nodeid"]))],
+            "lazy": [edge for edge in item.get("lazy", ())
+                     if all(edge_ok(ref) for ref in edge)]}
+
+
 def _with_lazy(deps: ContextDeps, seeds: set[tuple],
                lazy: dict[tuple, set[tuple]],
                func_of: dict[tuple, int]) -> ContextDeps:
@@ -534,8 +569,11 @@ def _merge(parsed: list[dict]) -> RunDependencies:
 
 
 def read_run(report_path: Path, *, run_id: str,
-             expected_workers: int) -> RunDependencies:
+             expected_workers: int, hidden=None) -> RunDependencies:
     """Merge one attempt's dependency files. Never raises.
+
+    ``hidden`` is the predicate of paths that are no input (default
+    ``archive.is_archive_path``; the engine passes the config-aware one).
 
     Anything unexpected — missing, refused or malformed files, a wrong
     worker count, an overflow file — yields ``complete=False`` with a
@@ -543,13 +581,14 @@ def read_run(report_path: Path, *, run_id: str,
     """
     try:
         return _read_run(report_path, run_id=run_id,
-                         expected_workers=expected_workers)
+                         expected_workers=expected_workers,
+                         hidden=hidden or archive.is_archive_path)
     except Exception:
         return _empty_run("ingest failed")
 
 
 def _read_run(report_path: Path, *, run_id: str,
-              expected_workers: int) -> RunDependencies:
+              expected_workers: int, hidden) -> RunDependencies:
     try:
         report = Path(report_path)
         report_dir = report.parent
@@ -586,7 +625,7 @@ def _read_run(report_path: Path, *, run_id: str,
         if item is None:
             notes.append(f"{name}: invalid dependency file")
             continue
-        parsed.append(item)
+        parsed.append(_drop_hidden(item, hidden))
     controllers = [item for item in parsed if item["role"] == "controller"]
     workers = [item for item in parsed if item["role"] == "worker"]
     if expected_workers == 1:
