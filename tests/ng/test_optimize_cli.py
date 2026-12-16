@@ -927,27 +927,58 @@ def test_o15_5_sessions_are_per_checkout(case, monkeypatch, capsys):
 
 # ---------------------------------------------------------- O14.4 hostile
 
-def test_o14_4_hostile_session_files_are_report_never_a_crash(env, baseline):
-    """O14.4: every session file that is empty, oversized or malformed is a
-    report line and never a traceback or a silent restart."""
+def _hostile_payloads(name):
+    """Empty, oversized, malformed and (lines files) traversal-key payloads."""
+    rows = [b"", b"x" * (S.BOUNDS[name] + 1)]
+    if name != "worklist.md":  # free-form markdown has no malformed form
+        rows.append(b"not json")
+    if name.endswith(".lines.json"):
+        rows.append(b'{"version":1,"commit":"a","files":{"../x":[[1,2]]}}')
+    return rows
+
+
+@pytest.mark.parametrize("phase, name, args", [
+    ("before", "before.lines.json", ()),
+    ("prune", "worklist.md", ()),
+    ("prune", "failed.json", ("--done", "prune")),
+    ("speed", "timings.json", ()),
+    ("speed", "archived-deps.json", ("--done", "speed")),
+    ("after", "before.lines.json", ()),
+    ("after", "after.lines.json", ()),
+    ("after", "archived-deps.json", ()),
+])
+def test_o14_4_hostile_session_files_are_report_never_a_crash(
+        env, baseline, phase, name, args):
+    """O14.4: a session file that is empty, oversized, malformed or carries a
+    traversal key, in a phase that reads it, is a `report` line (exit 0 for a
+    status call, 2 for an action) and never a traceback or a silent restart; the
+    phase stays and the file is left for the user to inspect."""
     domain, root, call = env
-    d = _in_prune(env, baseline)
-    rows = [
-        ("before.lines.json", b'{"version":1,"commit":"a","files":{"../x":[[1,2]]}}'),
-        ("before.lines.json", b""),
-        ("before.lines.json", b"x" * (S.BOUNDS["before.lines.json"] + 1)),
-        ("failed.json", b"[]"),
-        ("worklist.md", b"x" * (S.BOUNDS["worklist.md"] + 1)),
-    ]
-    for name, data in rows:
-        (d / name).write_bytes(data)
-        code, lines = call()
-        assert _next(lines)[0] in {"report", "continue", "run", "rerun-once"}, (name, lines)
+    if phase == "before":
+        d = _started(env)
+    elif phase == "prune":
+        d = _in_prune(env, baseline)
+    elif phase == "speed":
+        d = _in_speed(env, baseline)
+        if args:  # a commit, so --done speed does not short-cut to "nothing changed"
+            _archive_one(root)
+    else:
+        d, _ = _in_after(env, baseline, archived=name == "archived-deps.json")
+        if name == "archived-deps.json":
+            # a lost line makes the after phase read the archived-deps map
+            _measure_after(domain, root, d, {})
+    original = (d / name).read_bytes() if (d / name).exists() else None
+    for payload in _hostile_payloads(name):
+        (d / name).write_bytes(payload)
+        code, lines = call(*args)
+        assert code == (2 if args else 0), (name, payload[:20], lines)
+        assert _next(lines)[0] == "report", (name, payload[:20], lines)
         assert not any("Traceback" in line for line in lines)
+        assert _session(domain, root).phase == phase
+    if original is None:
         (d / name).unlink()
-        if name != "worklist.md":
-            continue
-        S.write_file(d, "worklist.md", b"# w\n")
+    else:
+        (d / name).write_bytes(original)
 
 
 def test_o14_4_hostile_archive_md_is_a_refusal(env, baseline):
@@ -956,7 +987,8 @@ def test_o14_4_hostile_archive_md_is_a_refusal(env, baseline):
     _in_prune(env, baseline)
     (root / "tests_archive").mkdir()
     for payload in (b"", b"\x00" * 10, b"x" * (archive.ARCHIVE_MAX_BYTES + 1),
-                    b"| id | wrong |\n|---|---|\n"):
+                    b"| id | wrong |\n|---|---|\n",
+                    b"| id | reason |\n|---|---|\n| ../../etc/passwd | x |\n"):
         (root / "tests_archive/ARCHIVE.md").write_bytes(payload)
         support.git_commit_all(root, "bad")
         code, lines = call("--done", "prune")
@@ -1169,6 +1201,49 @@ def test_monorepo_child_sessions_are_independent(case, monkeypatch, capsys):
     assert _next(lines)[:2] == ("run", "ptest --full --cov --again")
     assert _call(monkeypatch, capsys, domain, root, "web", "--abort")[1][-1].endswith("no session")
     assert _call(monkeypatch, capsys, domain, root, "api", "--abort")[0] == 0
+
+
+def test_a3_measured_file_change_in_a_monorepo_child(case, monkeypatch, capsys, baseline):
+    """O9.5 / O17.8 in a child below the git top level: git prints paths from the
+    top level (api/src/a.py), the lines file keys are child-relative (src/a.py);
+    a changed measured file must still refuse the comparison, and an unmeasured
+    file under another child must not."""
+    domain = case.domain()
+    root = domain.root / "mono"
+    root.mkdir()
+    (root / ".ptest.toml").write_text('version = 2\n[monorepo]\nchildren = ["api", "web"]\n')
+    for number, name in enumerate(("api", "web"), 1):
+        support.write_file(root / name / "src/a.py", "def f():\n    return 1\n")
+        support.write_file(root / name / "tests/test_a.py", "def test_a():\n    assert True\n")
+        support.write_ptest_toml(root / name, kind="pytest", launcher=(sys.executable,),
+                                 project_id=("%02x" % number) * 16, runner_extra=COVERAGE)
+    support.init_git_repo(root)
+
+    def call(*args):
+        return _call(monkeypatch, capsys, domain, root, "api", *args)
+
+    child = root / "api"
+    assert call("--start")[0] == 0
+    d = _dir(domain, child)
+    head = baseline["head"] = _head(root)
+    S.write_file(d, "before.lines.json", _lines_at(root, head))
+    call()
+    assert _session(domain, child).phase == "prune"
+    baseline["timings"] = _timings(("tests/test_a.py::test_slow", 1.0))
+    (root / "web/src/a.py").write_text("def f():\n    return 2\n")
+    support.git_commit_all(root, "sibling change")
+    assert call("--done", "prune")[0] == 0
+    assert call("--done", "speed")[0] == 0
+    assert _session(domain, child).phase == "after"
+    _measure_after(domain, child, d, {"src/a.py": ((1, 2),)})
+    (root / "api/src/a.py").write_text("def f():\n    return 5\n")
+    support.git_commit_all(root, "measured change")
+    S.write_file(d, "after.lines.json", cov.encode_lines({"src/a.py": ((1, 2),)},
+                                                          commit=_head(root)))
+    code, lines = call()
+    assert code == 0
+    assert _next(lines) == ("tell-user", None, "optimize: before and after are not comparable")
+    assert any("src/a.py" in line for line in lines)
 
 
 def test_o17_11_advice_line_is_wired_into_a_real_full_run(case, real, monkeypatch, capsys):

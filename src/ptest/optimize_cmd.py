@@ -127,7 +127,7 @@ def _commits_since(root: Path, base: str | None) -> tuple[str, ...]:
 
 
 def _changed_between(root: Path, base: str, head: str) -> frozenset[str] | None:
-    raw = _git(root, "diff", "--name-only", "-z", base, head)
+    raw = _git(root, "diff", "--relative", "--name-only", "-z", base, head)
     if raw is None:
         return None
     return frozenset(item.decode("utf-8", "replace")
