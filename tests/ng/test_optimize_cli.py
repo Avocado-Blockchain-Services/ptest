@@ -1416,3 +1416,18 @@ def test_measured_file_rename_counts_as_changed(tmp_path):
     support.git(root, "mv", "src/a.py", "src/b.py")
     head = support.git_commit_all(root, "rename").strip()
     assert "src/a.py" in optimize_cmd._changed_between(root, base, head)
+
+
+def test_lost_lines_at_the_run_cap_finish_in_the_restore_round_too(env, baseline):
+    """Smoke-review finding (O9.9): in the restore round at the same commit a
+    third after run with lost lines must end the session, never ask again."""
+    domain, root, call = env
+    d, _ = _in_after(env, baseline)
+    _measure_after(domain, root, d, {"src/a.py": ((1, 1),)}, runs=1)
+    code, lines = call()
+    assert _next(lines)[0] == "run"
+    _measure_after(domain, root, d, {"src/a.py": ((1, 1),)}, runs=3)
+    code, lines = call()
+    assert code == 0
+    assert _next(lines)[0] == "tell-user"
+    assert S.read_last(d)["outcome"] == "lost-lines"

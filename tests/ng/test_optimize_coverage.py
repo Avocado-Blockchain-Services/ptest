@@ -267,3 +267,12 @@ def test_explain_lost_huge_range_is_not_walked_line_by_line():
     assert got.unexplained == {}
     other = OC.explain_lost({"src/z.py": ((1, OC.MAX_LINE),)}, archived, {"src/z.py": OC.scope_index("x = 1\n")})
     assert other.unexplained == {"src/z.py": ((1, OC.MAX_LINE),)}
+
+
+def test_union_lines_covers_either_side_and_merges_ranges():
+    """O9 after runs add up: a line covered by any after run is not lost."""
+    first = {"a.py": ((1, 2), (9, 9)), "b.py": ((4, 4),)}
+    second = {"a.py": ((3, 3), (10, 12)), "c.py": ((1, 1),)}
+    assert OC.union_lines(first, second) == {
+        "a.py": ((1, 3), (9, 12)), "b.py": ((4, 4),), "c.py": ((1, 1),)}
+    assert OC.union_lines({}, {}) == {}

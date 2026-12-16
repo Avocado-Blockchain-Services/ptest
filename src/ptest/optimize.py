@@ -312,7 +312,7 @@ def after(*, child: str | None, dirty: bool, runs: int, reused: bool,
         lines = [head, "lost coverage lines: restore these tests (git mv back, drop the row):"]
         lines += _bounded(list(restore))
         if unexplained:
-            lines.append("no archived test explains these lines; revert the speed commit that lost them:")
+            lines.append("no archived test explains these lines (often race paths: the next after run adds its covered lines); if they stay lost, revert the speed commit that lost them:")
             lines += _bounded(list(unexplained))
             if commits:
                 lines.append("speed commits (newest first):")

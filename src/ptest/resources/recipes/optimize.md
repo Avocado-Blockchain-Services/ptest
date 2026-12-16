@@ -49,6 +49,9 @@ prune; after `--done prune` nothing more may be archived.
 
 ## Speed up
 
+Edit test files only. A change to measured source code makes before and after not comparable, so a test
+that needs a source hook to get faster is left slow with that reason.
+
 Take the speed targets in the order given. For each target make one attempt: remove needless setup, share
 expensive read-only setup once per run or worker, replace sleeps and live waits with fakes, narrow what the
 test builds. Keep the assertions; never weaken a check to gain time.
@@ -88,8 +91,9 @@ optional. Zero rows is valid.
 When the comparison names lost lines, ptest lists the archived tests that cover them.
 
 1. `git mv` each listed test back to its original path and drop its row from `ARCHIVE.md`.
-2. For lost lines that no archived test explains, the status lists the speed commits; `git revert` the one
-   that lost them. Do this in the same round as the restores: the session has one restore round.
+2. Lost lines that no archived test explains are often race or retry branches that one run missed. The
+   next after run adds its covered lines, so do not revert on first sight: rerun. If the status names them
+   again, `git revert` the speed commit (from the listed speed commits) that lost them before the last run.
 3. Commit, then run the command the `next:` line shows. Rounds are bounded: after the last allowed
    after-run ptest ends the session and reports; do not loop beyond it. Lost lines that remain then are
    not yours to hide; report them to the user.

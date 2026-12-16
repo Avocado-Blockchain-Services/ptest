@@ -210,6 +210,24 @@ def _read_report(ctx: RunContext) -> bytes | None:
     return data if 0 < len(data) <= cov.RAW_MAX_BYTES else None
 
 
+def _with_earlier_after(directory: Path, lines):
+    """Add the covered lines of this session's earlier after runs (O9).
+
+    A line some after run covered is not lost: coverage of race and retry
+    branches varies run to run, and blaming those on a speed commit would
+    revert good work. Measured source cannot change in a session (O9.5), so
+    line numbers stay comparable. A damaged earlier file adds nothing.
+    """
+    raw = S.read_file(directory, "after.lines.json")
+    if raw is None:
+        return lines
+    try:
+        earlier, _commit = cov.decode_lines(raw)
+    except cov.CoverageDataError:
+        return lines
+    return cov.union_lines(earlier, lines)
+
+
 def _measure(ctx: RunContext, result: C.RunResult) -> None:
     from . import optimize_cmd
     config = _coverage_config(ctx)
@@ -257,6 +275,8 @@ def _measure(ctx: RunContext, result: C.RunResult) -> None:
                 lines = cov.reduce_report(
                     raw, project_root=str(root),
                     exclude=tuple(config.runner.test_roots) + (archive.ARCHIVE_DIR,))
+                if ctx.phase == "after":
+                    lines = _with_earlier_after(directory, lines)
                 S.write_file(directory, _LINES_FILE[ctx.phase],
                              cov.encode_lines(lines, commit=head))
                 stored = True

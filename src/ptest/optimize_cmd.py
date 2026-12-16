@@ -633,7 +633,8 @@ def _lost(project: _Project, directory: Path, session: S.Session, lost,
     if not still and not unexplained:
         unexplained = cov.format_ranges(lost)  # never answer "measure" for lost lines
     first = session.restore_round == 0
-    if first and session.after_runs >= S.AFTER_RUNS_MAX:
+    if session.after_runs >= S.AFTER_RUNS_MAX:
+        # The run cap ends the session in every round (O9.9): never another run.
         return _finish(project, directory, session, "lost-lines", cov.format_ranges(lost),
                        restore=still)
     if not first and session.compared_commit != head:

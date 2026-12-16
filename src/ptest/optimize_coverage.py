@@ -185,6 +185,21 @@ def decode_lines(raw: bytes) -> tuple[Lines, str]:
 
 # -- compare -----------------------------------------------------------------
 
+def union_lines(first: Lines, second: Lines) -> Lines:
+    """Lines covered in either measurement (O9: after runs add up).
+
+    Sound only while measured source files are unchanged, which O9.5 checks:
+    a race or retry branch one run misses and another covers is not lost.
+    """
+    out: Lines = {}
+    for path in sorted(set(first) | set(second)):
+        numbers: list[int] = []
+        for a, b in tuple(first.get(path, ())) + tuple(second.get(path, ())):
+            numbers.extend(range(a, b + 1))
+        out[path] = _merge(numbers)
+    return out
+
+
 def lost_lines(before: Lines, after: Lines) -> Lines:
     """Lines covered before and not after."""
     lost: Lines = {}

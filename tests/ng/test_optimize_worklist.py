@@ -277,3 +277,13 @@ def test_a_group_shows_at_most_fifty_members_then_a_count():
 def test_empty_input_renders_every_section_with_a_note():
     text = W.render_markdown(W.build([], {}))
     assert "no group of tests" in text and "no test takes longer" in text and "no clusters" in text
+
+
+def test_a_folder_holding_half_the_reducible_time_splits_into_files():
+    """Smoke finding: ptest's suite lives in one folder, so the folder cluster
+    named nothing useful. That folder is listed by file instead."""
+    timings = [_t("tests/ng/test_a.py::x", call=10.0), _t("tests/ng/test_b.py::y", call=4.0),
+               _t("tests/other/test_c.py::z", call=3.0)]
+    clusters = W.build(timings, {}).clusters
+    assert [c.folder for c in clusters] == [
+        "tests/ng/test_a.py", "tests/ng/test_b.py", "tests/other"]

@@ -410,3 +410,31 @@ def test_o7_3_failed_ids_fall_back_to_the_selection_sink(env):
                                                 "tests/test_a.py::test_b": "passed"}})
     _finish(ctx, env.result(status="failed"))
     assert S.read_failed(d) == {"tests/test_a.py::test_a"}
+
+
+def test_after_runs_add_up_their_covered_lines(env):
+    """Smoke finding (O9): race branches (an exit race, an already-exists
+    race) were covered before and missed by one after run, which blamed a good
+    speed commit. Covered lines of the session's after runs add up."""
+    d = env.session("after")
+    ctx = env.begin()
+    ctx.raw.write_bytes(_report(files={"src/a.py": {"executed_lines": [1, 2, 5]}}))
+    _finish(ctx, env.result())
+    ctx = env.begin()
+    ctx.raw.write_bytes(_report(files={"src/a.py": {"executed_lines": [1, 3]},
+                                       "src/b.py": {"executed_lines": [7]}}))
+    _finish(ctx, env.result())
+    lines, commit = cov.decode_lines((d / "after.lines.json").read_bytes())
+    assert commit == env.head
+    assert lines == {"src/a.py": ((1, 3), (5, 5)), "src/b.py": ((7, 7),)}
+    assert S.load(d).after_runs == 2
+
+
+def test_a_damaged_earlier_after_file_adds_nothing(env):
+    d = env.session("after")
+    (d / "after.lines.json").write_bytes(b"{not json")
+    ctx = env.begin()
+    ctx.raw.write_bytes(_report())
+    _finish(ctx, env.result())
+    lines, _ = cov.decode_lines((d / "after.lines.json").read_bytes())
+    assert lines == {"src/a.py": ((1, 3),)}

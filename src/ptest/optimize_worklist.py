@@ -153,22 +153,42 @@ def _targets(
     return tuple(chosen[:C.OPTIMIZE_TARGET_CAP])
 
 
+def _cluster_key(timings: Sequence[TestTiming]):
+    """Folder clusters, except a folder holding at least half of the reducible
+    time across more than one file is split into its files.
+
+    Smoke finding: ptest keeps every test in ``tests/ng``, so one folder
+    cluster told the agent nothing.
+    """
+    reducible: dict[str, float] = defaultdict(float)
+    files: dict[str, set[str]] = defaultdict(set)
+    for timing in timings:
+        folder = _folder_of(timing.file)
+        reducible[folder] += C.optimize_reducible_s(timing.total_s)
+        files[folder].add(timing.file)
+    total = math.fsum(reducible.values())
+    split = {folder for folder, value in reducible.items()
+             if total > 0 and value * 2 >= total and len(files[folder]) > 1}
+    return lambda file: file if _folder_of(file) in split else _folder_of(file)
+
+
 def _clusters(
     timings: Sequence[TestTiming], groups: Sequence[PruneGroup],
     targets: Sequence[SpeedTarget],
 ) -> tuple[Cluster, ...]:
+    key = _cluster_key(timings)
     serial: dict[str, list[float]] = defaultdict(list)
     reducible: dict[str, list[float]] = defaultdict(list)
     for timing in timings:
-        folder = _folder_of(timing.file)
+        folder = key(timing.file)
         serial[folder].append(timing.total_s)
         reducible[folder].append(C.optimize_reducible_s(timing.total_s))
     target_count: dict[str, int] = defaultdict(int)
     for target in targets:
-        target_count[_folder_of(target.file)] += 1
+        target_count[key(target.file)] += 1
     group_count: dict[str, int] = defaultdict(int)
     for group in groups:
-        group_count[_folder_of(group.file)] += 1
+        group_count[key(group.file)] += 1
     clusters = [
         Cluster(folder=folder, serial_s=math.fsum(serial[folder]),
                 reducible_s=math.fsum(reducible[folder]),
@@ -233,12 +253,12 @@ def render_markdown(worklist: Worklist) -> str:
     elif not worklist.groups:
         add("no group of tests with identical dependencies was found")
     else:
-        add("Tests of one file that exercise exactly the same code. "
-            "Candidates only: keep a test when unsure.")
+        add("Tests of one file that exercise exactly the same code. Same code is not the same "
+            "check: read both tests. Candidates only: keep a test when unsure.")
         for number, group in enumerate(worklist.groups, 1):
             add("")
             add(f"### Group {number}: {_code(group.file)}, "
-                f"saves {_s(group.saving_s)} s")
+                f"up to {_s(group.saving_s)} s if the slower tests are true duplicates")
             add("")
             for member, seconds in group.members[:GROUP_MEMBERS_SHOWN]:
                 add(f"- {_code(member)}: {_s(seconds)} s")
@@ -261,7 +281,7 @@ def render_markdown(worklist: Worklist) -> str:
     if not worklist.clusters:
         add("no clusters")
     else:
-        add("| folder | serial s | reducible s | targets | groups |")
+        add("| cluster (folder or file) | serial s | reducible s | targets | groups |")
         add("|---|---|---|---|---|")
         for c in worklist.clusters:
             add(f"| {_code(c.folder)} | {_s(c.serial_s)} | {_s(c.reducible_s)} | "
