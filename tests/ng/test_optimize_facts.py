@@ -55,10 +55,6 @@ def test_non_kinds_have_no_entry(kind):
     assert F.facts_for(kind) is None
 
 
-def test_vitest_has_no_entry_until_its_facts_module_exists():
-    assert F.facts_for(C.RunnerKind.VITEST) is None
-
-
 def test_pytest_capabilities_match_the_r2_column():
     assert FACTS.capabilities == F.Capabilities(
         times=True, lines=True, archive=True, deps=True,
@@ -68,13 +64,22 @@ def test_pytest_capabilities_match_the_r2_column():
 
 
 def test_vitest_capability_column_as_specified_for_t3():
-    """R2 pins the vitest column too; T3's module must satisfy it."""
-    expected = F.Capabilities(
+    """R2 pins the vitest column too; T3's module must satisfy it.
+
+    Guarded: while T3's module is absent there is nothing to pin, so a
+    missing entry passes. Once the module exists, its capabilities,
+    ``scope_caveat`` and ``start_notes`` must equal the specified literals.
+    """
+    facts = F.facts_for(C.RunnerKind.VITEST)
+    if facts is None:
+        return
+    assert facts.capabilities == F.Capabilities(
         times=True, lines=True, archive=True, deps=False,
         test_rows=False, advice=False, scoped_reference=True)
-    assert expected != FACTS.capabilities
-    assert expected.scoped_reference is True
-    assert expected.deps is False and expected.test_rows is False and expected.advice is False
+    assert facts.scope_caveat is True
+    assert facts.start_notes == (
+        "if tsconfig or eslint cover the whole project, exclude tests_archive/ "
+        "there first (archived files keep broken relative imports)",)
 
 
 def test_pytest_ids_are_the_pytest_rules():
@@ -239,17 +244,17 @@ def test_collect_reads_the_private_report_only_when_measuring(tmp_path):
     assert FACTS.collect(idle, _output()).raw_lines is None
 
 
-def test_collect_missing_report_is_no_test_data(tmp_path):
+def test_collect_missing_report_leaves_lines_to_ready(tmp_path):
     controls = F.Controls(var=None, value=None,
                           raw=tmp_path / "cov-missing.json", measuring=True)
     collected = FACTS.collect(controls, _output())
     assert collected.raw_lines is None
-    assert collected.problem == "no-test-data"
+    assert collected.problem is None
 
 
 def test_collect_never_raises():
     collected = FACTS.collect("bogus", "bogus")  # type: ignore[arg-type]
-    assert collected.problem == "no-test-data"
+    assert collected.problem is None
 
 
 def test_ready_needs_a_published_baseline_and_lines():

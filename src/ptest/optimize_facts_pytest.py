@@ -160,15 +160,16 @@ def _collect(controls: F.Controls | None, output: F.RunOutput) -> F.Collected:
         if controls is not None and controls.measuring:
             raw_lines = _read_raw_report(output.root, output.config,
                                            output.request, controls.raw)
-        problem: str | None = None
-        if controls is not None and controls.measuring and raw_lines is None:
-            problem = "no-test-data"
+        # Never "no-test-data": that is a v2-only problem for the R6.5
+        # per-test (vitest) report. A missing pytest report leaves
+        # raw_lines None, which ready() already rejects; T5 maps the real
+        # full-run case to "no-line-data" as 0.10.0 does.
         return F.Collected(tests=tests, files=(),
                            failed=_failed_ids(output.evidence, output.nodes),
-                           raw_lines=raw_lines, problem=problem)
+                           raw_lines=raw_lines, problem=None)
     except Exception:
         return F.Collected(tests=None, files=(), failed=(), raw_lines=None,
-                           problem="no-test-data")
+                           problem=None)
 
 
 def _ready(result: C.RunResult, collected: F.Collected) -> bool:
