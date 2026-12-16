@@ -32,6 +32,7 @@ from . import (ambient_fingerprint, config as config_api, executability, files,
 from .adapters import pytest as pytest_adapter
 from .adapters import vitest as vitest_adapter
 from . import next_action
+from . import optimize_run
 from . import verified
 from . import vitest_full
 from .runners import adapter_for
@@ -3561,13 +3562,22 @@ def execute(domain: C.DomainPaths, config: C.Config,
     """
     facts = _new_next_facts(domain, config, request)
     token = _NEXT_FACTS.set(facts)
+    # ptest optimize (0.10.0): generated pytest controls and the session note.
+    # Best effort; with no session and no archive nothing is set at all.
+    optimize = optimize_run.begin(domain, config, request)
+    if optimize is not None and optimize.note and facts.note is None:
+        facts.note = optimize.note
     try:
         result = _execute(domain, config, request, _setup_recheck=_setup_recheck,
                           _defer_failure_end=_defer_failure_end)
         result = replace(result, next_action=_next_for(result))
     finally:
         _NEXT_FACTS.reset(token)
+        optimize_run.end_controls(optimize)
     _record_repeat(facts, result)
+    if optimize is not None:
+        optimize.skipped = facts.note in optimize_run.SKIP_NOTES
+        optimize_run.finish(optimize, result, None)
     return result
 
 
@@ -4775,6 +4785,7 @@ def _execute(domain: C.DomainPaths, config: C.Config,
         result = replace(result, selection=_final_selection(
             request, plan, ambient, gate_report, pytest_run=native_pytest))
         if native_pytest:
+            optimize_run.note_evidence(native_evidence)
             if native_evidence is not None:
                 collection_errors = native_evidence.collection_errors
             elif native_report is not None:

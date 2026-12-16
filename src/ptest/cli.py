@@ -35,9 +35,10 @@ from .runners import adapter_for
 
 _INSPECTION = frozenset({
     "init", "register", "where", "status", "history", "plan",
-    "doctor", "guide", "rules", "uninstall", "update", "release",
+    "doctor", "guide", "rules", "uninstall", "update", "release", "optimize",
 })
-_UPDATE_CHECK_EXEMPT = frozenset({"help", "version", "update", "uninstall", "release"})
+_UPDATE_CHECK_EXEMPT = frozenset({"help", "version", "update", "uninstall", "release",
+                                  "optimize"})
 _EXECUTION_VALUE = frozenset({
     "--base", "--workers", "--queue-timeout", "--timeout", "--result-json",
 })
@@ -95,6 +96,12 @@ class ParsedArgs:
     update_version: str | None = None
     release_run_id: str | None = None
     release_force: bool = False
+    #: ``ptest optimize`` (0.10.0): None | start | done-prune | done-speed | abort.
+    optimize_action: str | None = None
+    optimize_budget_h: float | None = None
+    optimize_child: str | None = None
+    #: A refuse code of ``optimize.refuse``: usage errors never raise.
+    optimize_error: str | None = None
     children: tuple = ()
     agents: tuple[str, ...] = ()
     agents_explicit: bool = False
@@ -338,6 +345,76 @@ def _test_policy_change_lines(actions: object) -> list[str]:
         if text.startswith("append managed reference to "):
             lines.append(text)
     return lines
+
+
+def _parse_optimize(args: Sequence[str]) -> ParsedArgs:
+    """``optimize [<child>] [--start [--budget <h>] | --done prune|speed | --abort]``.
+
+    A usage error is data (``optimize_error``), never an exception: the
+    command answers it with a ``fix-command`` line (spec O2.4).
+    """
+    child: str | None = None
+    action: str | None = None
+    budget: float | None = None
+    error: str | None = None
+    budget_seen = False
+    index = 0
+
+    def fail(code: str) -> None:
+        nonlocal error
+        if error is None:
+            error = code
+
+    def act(name: str) -> None:
+        nonlocal action
+        if action is not None:
+            fail("two-actions")
+        else:
+            action = name
+
+    while index < len(args):
+        token = args[index]
+        if index == 0 and not token.startswith("-"):
+            child = token
+        elif token == "--start":
+            act("start")
+        elif token == "--abort":
+            act("abort")
+        elif token == "--done":
+            value = args[index + 1] if index + 1 < len(args) else None
+            if value in ("prune", "speed"):
+                act(f"done-{value}")
+                index += 1
+            else:
+                fail("bad-done")
+                if value is not None and not value.startswith("-"):
+                    index += 1
+        elif token == "--budget":
+            budget_seen = True
+            value = args[index + 1] if index + 1 < len(args) else None
+            if value is None or value.startswith("-"):
+                fail("bad-budget")
+            else:
+                index += 1
+                try:
+                    hours = float(value)
+                except ValueError:
+                    hours = float("nan")
+                if not 0.5 <= hours <= 24.0:
+                    fail("bad-budget")
+                else:
+                    budget = hours
+        else:
+            fail("unknown-option")
+        index += 1
+    if error is None and budget_seen and action != "start":
+        error = "budget-without-start"
+    if (error is None and child is None and action is None
+            and not args and os.path.lexists("optimize")):
+        error = "path-collision"
+    return ParsedArgs(command="optimize", optimize_action=action,
+                      optimize_budget_h=budget, optimize_child=child,
+                      optimize_error=error)
 
 
 def _parse_inspection(command: str, args: Sequence[str]) -> ParsedArgs:
@@ -588,6 +665,8 @@ def _parse_inspection(command: str, args: Sequence[str]) -> ParsedArgs:
         return ParsedArgs(command=command, json=update_json,
                           update_check=update_check,
                           update_version=update_version)
+    if command == "optimize":
+        return _parse_optimize(args)
     if command == "release":
         run_id = None
         force = False
@@ -2833,6 +2912,9 @@ def _static_dispatch(parsed: ParsedArgs, cwd: Path) -> int:
         return _run_update(parsed)
     if command == "release":
         return _run_release(parsed)
+    if command == "optimize":
+        from . import optimize_cmd
+        return optimize_cmd.run(parsed, cwd)
     if command == "init":
         try:
             if not parsed.from_main:
@@ -4891,7 +4973,7 @@ def _inspection_json_requested(args: Sequence[str], prefix: _CliPrefix) -> bool:
 
     Guide is text-only. Execution tails never give --json ptest semantics.
     """
-    return (prefix.command is not None and prefix.command not in {"guide", "release"}
+    return (prefix.command is not None and prefix.command not in {"guide", "release", "optimize"}
             and "--json" in args[prefix.remainder_index + 1:])
 
 
