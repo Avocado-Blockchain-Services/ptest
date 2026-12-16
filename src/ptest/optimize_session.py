@@ -31,8 +31,11 @@ from pathlib import Path
 from . import contracts as C
 from . import files, history
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DIR_NAME = "optimize"
+RUNNERS = ("pytest", "vitest")
+PRUNE_CAP_NO_DEPS_S = 1800
+REPORTER_COPY = "ptest-vitest-reporter.mjs"
 PHASES = ("before", "prune", "speed", "after", "finished")
 DEFAULT_BUDGET_H = 4.0
 MIN_BUDGET_H = 0.5
@@ -56,6 +59,10 @@ BOUNDS: Mapping[str, int] = {
     "timings.json": 256 * 1024,
     "mark.json": 1024,
     "last.json": 256 * 1024,
+    "times.before.json": 8 * _MIB,
+    "times.after.json": 8 * _MIB,
+    "references.json": 256 * 1024,
+    REPORTER_COPY: 64 * 1024,
 }
 _KEPT = ("mark.json", "last.json")
 _ID_MAX = 4096
@@ -63,6 +70,8 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 _COMMIT = re.compile(r"[0-9a-f]{7,64}")
 _PART = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _RAW = re.compile(r"cov-[0-9a-f]{32}\.json")
+_TIMES = re.compile(r"times-[0-9a-f]{32}\.json")
+_VCOV = re.compile(r"vcov-[0-9a-f]{32}")
 _YARDSTICK_FILES = (".ptest.toml", "pyproject.toml", "pytest.ini", "tox.ini",
                     "setup.cfg", ".coveragerc")
 _JSON_REPORT = re.compile(r"--cov-report(?:=|[\s\"',]+)json(?![\w-])")
@@ -107,19 +116,34 @@ class Session:
     compared_commit: str | None
     problem: str | None
     failed_overflow: bool
+    runner: str = "pytest"
+    prune_restamped: bool = False
 
 
 # ------------------------------------------------------------------- budgets
 
-def budgets(hours: float) -> tuple[int, int]:
-    """``(prune_s, speed_s)``; ValueError outside 0.5..24 hours (spec O2.3)."""
+def _budget_hours(hours: float) -> float:
     if isinstance(hours, bool) or not isinstance(hours, (int, float)):
         raise ValueError("budget must be a number of hours")
     value = float(hours)
     if not math.isfinite(value) or not MIN_BUDGET_H <= value <= MAX_BUDGET_H:
         raise ValueError("budget must be 0.5 to 24 hours")
+    return value
+
+
+def budgets(hours: float) -> tuple[int, int]:
+    """``(prune_s, speed_s)``; ValueError outside 0.5..24 hours (spec O2.3)."""
+    value = _budget_hours(hours)
     total = round(value * 3600)
     prune = round(min(PRUNE_CAP_S, value * 3600 / 4))
+    return prune, total - prune
+
+
+def budgets_without_deps(hours: float) -> tuple[int, int]:
+    """``(prune_s, speed_s)`` without dependency data (spec R8.2)."""
+    value = _budget_hours(hours)
+    total = round(value * 3600)
+    prune = round(min(PRUNE_CAP_NO_DEPS_S, value * 3600 / 8))
     return prune, total - prune
 
 
@@ -265,7 +289,9 @@ _KEYS = frozenset({
     "before_serial_s", "before_reducible_s", "before_tests", "targets",
     "before_red_runs", "after_runs", "after_reused", "restore_round",
     "compared_commit", "problem", "failed_overflow"})
+_KEYS_V2 = _KEYS | {"runner", "prune_restamped"}
 _PROBLEMS = (None, "no-line-data")
+_PROBLEMS_V2 = _PROBLEMS + ("no-test-data", "red-no-failed-test")
 
 
 def _bad() -> SessionError:
@@ -304,7 +330,21 @@ def _text(value: object, pattern: re.Pattern | None = None, *, none: bool = Fals
 
 def _decode(raw: bytes) -> Session:
     doc = _json("session.json", raw)
-    if not isinstance(doc, dict) or set(doc) != _KEYS or doc["version"] != SCHEMA_VERSION:
+    if not isinstance(doc, dict):
+        raise _bad()
+    version = doc.get("version")
+    if version == 1:
+        return _decode_fields(doc, version=1, runner="pytest",
+                             prune_restamped=False, problems=_PROBLEMS)
+    if version == 2:
+        return _decode_fields(doc, version=2, runner="pytest",
+                             prune_restamped=False, problems=_PROBLEMS_V2)
+    raise _bad()
+
+
+def _decode_fields(doc: dict, *, version: int, runner: str,
+                   prune_restamped: bool, problems: tuple) -> Session:
+    if set(doc) != (_KEYS if version == 1 else _KEYS_V2):
         raise _bad()
     phase = doc["phase"]
     if phase not in PHASES:
@@ -335,10 +375,17 @@ def _decode(raw: bytes) -> Session:
         raise _bad()
     if not isinstance(doc["after_reused"], bool) or not isinstance(doc["failed_overflow"], bool):
         raise _bad()
-    if doc["problem"] not in _PROBLEMS:
+    if doc["problem"] not in problems:
         raise _bad()
+    if version == 2:
+        if doc["runner"] not in RUNNERS:
+            raise _bad()
+        if not isinstance(doc["prune_restamped"], bool):
+            raise _bad()
+        runner = doc["runner"]
+        prune_restamped = doc["prune_restamped"]
     return Session(
-        version=SCHEMA_VERSION, phase=phase, child=child,
+        version=version, phase=phase, child=child,
         created_at=_num(doc["created_at"]), budget_s=budget, prune_budget_s=prune,
         speed_budget_s=speed, phase_started=started, yardstick=dict(yard),
         before_commit=_text(doc["before_commit"], _COMMIT, none=True),
@@ -349,11 +396,20 @@ def _decode(raw: bytes) -> Session:
         after_runs=_int(doc["after_runs"], top=1000), after_reused=doc["after_reused"],
         restore_round=_int(doc["restore_round"], top=1000),
         compared_commit=_text(doc["compared_commit"], _COMMIT, none=True),
-        problem=doc["problem"], failed_overflow=doc["failed_overflow"])
+        problem=doc["problem"], failed_overflow=doc["failed_overflow"],
+        runner=runner, prune_restamped=prune_restamped)
 
 
 def _encode(session: Session) -> bytes:
-    doc = {key: getattr(session, key) for key in _KEYS}
+    if (session.runner == "pytest" and not session.prune_restamped
+            and session.problem in _PROBLEMS):
+        doc = {key: getattr(session, key) for key in _KEYS}
+        doc["version"] = 1
+    else:
+        doc = {key: getattr(session, key) for key in _KEYS}
+        doc["version"] = 2
+        doc["runner"] = session.runner
+        doc["prune_restamped"] = session.prune_restamped
     doc["phase_started"] = dict(session.phase_started)
     doc["yardstick"] = dict(session.yardstick)
     doc["targets"] = [{"test_id": t.test_id, "file": t.file, "baseline_s": t.baseline_s}
@@ -375,21 +431,44 @@ def save(directory: Path, session: Session) -> None:
 
 
 def create(directory: Path, *, now: float, budget_h: float,
-           yardstick: Mapping[str, str], child: str | None) -> Session:
-    prune, speed = budgets(budget_h)
+           yardstick: Mapping[str, str], child: str | None,
+           runner: str = "pytest", deps: bool = True) -> Session:
+    if runner not in RUNNERS:
+        raise ValueError("unknown runner")
+    prune, speed = budgets_without_deps(budget_h) if not deps else budgets(budget_h)
     if os.path.lexists(directory / "session.json"):
         raise ValueError("a session file already exists")
     session = Session(
-        version=SCHEMA_VERSION, phase="before", child=child, created_at=float(now),
+        version=1 if runner == "pytest" else 2, phase="before", child=child,
+        created_at=float(now),
         budget_s=prune + speed, prune_budget_s=prune, speed_budget_s=speed,
         phase_started={"before": float(now)}, yardstick=dict(yardstick),
         before_commit=None, before_serial_s=None, before_reducible_s=None,
         before_tests=None, targets=(), before_red_runs=0, after_runs=0,
         after_reused=False, restore_round=0, compared_commit=None, problem=None,
-        failed_overflow=False)
+        failed_overflow=False, runner=runner, prune_restamped=False)
     with locked(directory):
         save(directory, session)
     return session
+
+
+def restamp_prune(directory: Path, *, root_started: float, now: float) -> bool:
+    """Move the prune phase start to ``now`` once per root run (spec R14.3).
+
+    True when restamped: the session is in prune, was not restamped before,
+    and its prune start is at or after the root run start.
+    """
+    with locked(directory):
+        session = load(directory)
+        if session is None or session.phase != "prune" or session.prune_restamped:
+            return False
+        start = session.phase_started.get("prune")
+        if start is None or start < root_started:
+            return False
+        started = dict(session.phase_started)
+        started["prune"] = float(now)
+        save(directory, replace(session, phase_started=started, prune_restamped=True))
+        return True
 
 
 def active_phase(domain: C.DomainPaths, checkout: C.CheckoutIdentity) -> str | None:
@@ -496,6 +575,77 @@ def record_timings(directory: Path, timings: Mapping[str, float]) -> None:
         write_file(directory, "timings.json", data)
 
 
+# --------------------------------------------------------------- references
+
+@dataclass(frozen=True, slots=True)
+class Reference:
+    """First and latest measurement of one target (spec R11.1)."""
+    reference_s: float
+    reference_run: int
+    now_s: float
+    now_run: int
+
+
+def _references_doc(directory: Path) -> tuple[int, dict[str, list]]:
+    """``(runs, targets)``; ``({}, ...)`` when absent; damaged on bad file."""
+    raw = read_file(directory, "references.json")
+    if raw is None:
+        return 0, {}
+    doc = _json("references.json", raw)
+    if (not isinstance(doc, dict) or set(doc) != {"version", "runs", "targets"}
+            or doc["version"] != 1):
+        raise SessionError("damaged", "references.json")
+    runs = doc["runs"]
+    targets = doc["targets"]
+    if (isinstance(runs, bool) or not isinstance(runs, int) or runs < 0
+            or not isinstance(targets, dict)):
+        raise SessionError("damaged", "references.json")
+    for key, value in targets.items():
+        if (not isinstance(key, str) or not 0 < len(key) <= _ID_MAX
+                or not isinstance(value, list) or len(value) != 4):
+            raise SessionError("damaged", "references.json")
+        ref_s, ref_run, now_s, now_run = value
+        for number in (ref_s, now_s):
+            if (isinstance(number, bool) or not isinstance(number, (int, float))
+                    or not math.isfinite(number) or number < 0):
+                raise SessionError("damaged", "references.json")
+        for count in (ref_run, now_run):
+            if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+                raise SessionError("damaged", "references.json")
+    return runs, dict(targets)
+
+
+def read_references(directory: Path) -> dict[str, Reference]:
+    """First and latest measurement per target; ``{}`` when absent."""
+    _, targets = _references_doc(directory)
+    return {key: Reference(reference_s=float(value[0]), reference_run=value[1],
+                           now_s=float(value[2]), now_run=value[3])
+            for key, value in targets.items()}
+
+
+def record_references(directory: Path, seconds: Mapping[str, float]) -> None:
+    """Count one more run; a new id keeps this run as its reference (R11.1)."""
+    fresh: dict[str, float] = {}
+    for key, value in seconds.items():
+        if (not isinstance(key, str) or not 0 < len(key) <= _ID_MAX
+                or isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value < 0):
+            raise ValueError("references need test ids and finite non-negative seconds")
+        fresh[key] = float(value)
+    with locked(directory):
+        runs, targets = _references_doc(directory)
+        runs += 1
+        for key, value in fresh.items():
+            if key in targets:
+                targets[key] = [targets[key][0], targets[key][1], value, runs]
+            else:
+                targets[key] = [value, runs, value, runs]
+        data = _dump({"version": 1, "runs": runs, "targets": targets})
+        if len(data) > BOUNDS["references.json"]:
+            raise ValueError("references are over their bound")
+        write_file(directory, "references.json", data)
+
+
 # ------------------------------------------------------------------ the mark
 
 def read_mark(directory: Path | None) -> float | None:
@@ -527,6 +677,60 @@ def new_raw_report(directory: Path) -> Path:
     return directory / f"cov-{secrets.token_hex(16)}.json"
 
 
+def new_times_report(directory: Path) -> Path:
+    """A fresh per-test report path (vitest); the file is not created."""
+    return directory / f"times-{secrets.token_hex(16)}.json"
+
+
+def new_coverage_dir(directory: Path) -> Path:
+    """Create an empty ``vcov-<32 hex>`` directory (vitest), mode 0700."""
+    path = directory / f"vcov-{secrets.token_hex(16)}"
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        raise ValueError("a coverage directory already exists") from None
+    except OSError:
+        raise SessionError("unavailable", path.name) from None
+    try:
+        os.chmod(path, 0o700)
+        if not stat.S_ISDIR(os.lstat(path).st_mode):
+            raise SessionError("damaged", path.name)
+    except OSError:
+        raise SessionError("unavailable", path.name) from None
+    return path
+
+
+def remove_coverage_dir(directory: Path, path: Path) -> None:
+    """Remove a ``vcov-<32 hex>`` directory directly below ``directory``.
+
+    Entries go one by one (unlink/rmdir on lstat results, never through a
+    link). Anything else — a foreign name, a link, a missing path — is left
+    alone. Never raises.
+    """
+    try:
+        if path.parent != directory or not _VCOV.fullmatch(path.name):
+            return
+        if not stat.S_ISDIR(os.lstat(path).st_mode):
+            return
+        with os.scandir(path) as handle:
+            entries = list(handle)
+        for entry in entries:
+            try:
+                mode = entry.stat(follow_symlinks=False).st_mode
+            except OSError:
+                continue
+            try:
+                if stat.S_ISDIR(mode):
+                    os.rmdir(entry.path)
+                else:
+                    os.unlink(entry.path)
+            except OSError:
+                continue
+        os.rmdir(path)
+    except (OSError, ValueError):
+        return
+
+
 def sweep_raw_reports(directory: Path) -> None:
     try:
         entries = list(os.scandir(directory))
@@ -534,8 +738,11 @@ def sweep_raw_reports(directory: Path) -> None:
         return
     for entry in entries:
         try:
-            if _RAW.fullmatch(entry.name) and entry.is_file(follow_symlinks=False):
+            if ((_RAW.fullmatch(entry.name) or _TIMES.fullmatch(entry.name))
+                    and entry.is_file(follow_symlinks=False)):
                 os.unlink(entry.path)
+            elif _VCOV.fullmatch(entry.name):
+                remove_coverage_dir(directory, Path(entry.path))
         except OSError:
             continue
 
@@ -581,6 +788,11 @@ def read_last(directory: Path) -> dict | None:
 def _digest(value: object) -> str:
     text = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def digest(value: object) -> str:
+    """The public form of ``_digest``: sha256 hex of the canonical json."""
+    return _digest(value)
 
 
 def yardstick_parts(*, launcher, args, full_args, coverage_args, test_roots,
