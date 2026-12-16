@@ -6,6 +6,8 @@ without ``GENERATED``. Mirrors the adapter half of
 """
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from ptest import contracts as C
@@ -255,3 +257,36 @@ def test_installed_major_stays_a_thin_wrapper(case):
         (package_dir / "package.json").write_text(
             '{"name": "vitest", "version": "%s"}' % version, encoding="utf-8")
         assert adapter._installed_major(root) == major
+
+
+def test_package_version_reads_a_scoped_package(case):
+    root = case.base
+    package_dir = root / "node_modules" / "@vitest" / "coverage-v8"
+    package_dir.mkdir(parents=True, exist_ok=True)
+    (package_dir / "package.json").write_text(
+        '{"name": "@vitest/coverage-v8", "version": "3.2.7"}', encoding="utf-8")
+    assert adapter.package_version(root, "@vitest/coverage-v8") == "3.2.7"
+
+
+def test_package_version_refuses_a_symlinked_manifest(case):
+    root = case.base
+    real_dir = root / "real-pkg"
+    real_dir.mkdir(parents=True, exist_ok=True)
+    real_manifest = real_dir / "package.json"
+    real_manifest.write_text(
+        '{"name": "vitest", "version": "3.2.7"}', encoding="utf-8")
+    package_dir = root / "node_modules" / "vitest"
+    package_dir.mkdir(parents=True, exist_ok=True)
+    link = package_dir / "package.json"
+    if link.exists() or os.path.lexists(link):
+        link.unlink()
+    os.symlink(real_manifest, link)
+    assert adapter.package_version(root, "vitest") is None
+
+
+@pytest.mark.parametrize("name", [
+    "../x", "..", ".", "a/b/c", "a//b", "@vitest/coverage/v8",
+    "@vitest", "vitest\x00x", "",
+])
+def test_package_version_rejects_traversal_and_malformed_names(case, name):
+    assert adapter.package_version(case.base, name) is None

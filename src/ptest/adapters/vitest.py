@@ -36,6 +36,7 @@ VITEST_CAPPED_NOTE = ("ptest caps Vitest at the granted workers; "
                       "ptest does not own Vitest selection or per-test results")
 _VERSION_MAX_BYTES = 65536
 _VERSION_RE = re.compile(r"^(\d+)\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?$")
+_PACKAGE_RE = re.compile(r"^(@[A-Za-z0-9._-]+/)?[A-Za-z0-9._-]+$")
 _MIN_CAPPED_MAJOR = 3
 # Runner-arg controls through which a project owns Vitest's parallelism or
 # points at a config ptest cannot read.
@@ -143,8 +144,10 @@ def package_version(root: Path, package: str) -> str | None:
     The package manifest itself must be a regular file (never a symlink) of
     bounded size; a symlinked package directory (pnpm) is fine.
     """
-    if (not isinstance(package, str) or not package or "/" in package
-            or package in (".", "..") or "\x00" in package):
+    if (not isinstance(package, str) or not package or "\x00" in package
+            or _PACKAGE_RE.fullmatch(package) is None):
+        return None
+    if any(part in (".", "..") for part in package.split("/")):
         return None
     path = root / "node_modules" / package / "package.json"
     try:
