@@ -78,6 +78,9 @@ def test_table(child, c):
     row(O.after(child=child, dirty=False, runs=1, reused=False, problem=None,
                 restore=["t/test_a.py"], unexplained=["a.py:3"], commits=["abc\tspeed"]),
         K.RUN, FULL, "optimize: restore the listed tests first", 0)
+    row(O.after(child=child, dirty=False, runs=1, reused=False, problem=None,
+                unexplained=["a.py:3"], commits=["abc\tspeed"]),
+        K.RUN, FULL, "optimize: measure again; lost lines may be race paths", 0)
     row(O.not_comparable(child=child, changed=["coverage_args"]), K.TELL_USER, None,
         "optimize: before and after are not comparable", 0)
 

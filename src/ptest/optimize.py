@@ -310,16 +310,19 @@ def after(*, child: str | None, dirty: bool, runs: int, reused: bool,
     if problem:
         return Outcome(_lines(head, _NO_LINES), _decision(K.REPORT, None, _NO_LINES), 0)
     if restore or unexplained:
-        lines = [head, "lost coverage lines: restore these tests (git mv back, drop the row):"]
-        lines += _bounded(list(restore))
+        lines = [head]
+        if restore:
+            lines.append("lost coverage lines: restore these tests (git mv back, drop the row):")
+            lines += _bounded(list(restore))
         if unexplained:
             lines.append("no archived test explains these lines (often race paths: the next after run adds its covered lines); if they stay lost, revert the speed commit that lost them:")
             lines += _bounded(list(unexplained))
             if commits:
                 lines.append("speed commits (newest first):")
                 lines += _bounded(list(commits))
-        return Outcome(tuple(_line(t) for t in lines), _decision(
-            K.RUN, _full(False), "optimize: restore the listed tests first"), 0)
+        reason = ("optimize: restore the listed tests first" if restore
+                  else "optimize: measure again; lost lines may be race paths")
+        return Outcome(tuple(_line(t) for t in lines), _decision(K.RUN, _full(False), reason), 0)
     lines = _lines(head, "a red after run: one fix attempt per failing cluster, else git revert",
                    "a reused gate has no coverage data; --again forces a real run")
     return Outcome(lines, _decision(

@@ -780,7 +780,10 @@ def test_lost_lines_are_never_answered_with_measure(env, baseline):
     _measure_after(domain, root, d, {"src/a.py": ((1, 1),)})
     code, lines = call()
     assert code == 0
-    assert _next(lines)[2] == "optimize: restore the listed tests first"
+    # nothing is left to restore (persea smoke): no empty "restore these tests" list
+    assert _next(lines)[:2] == ("run", "ptest --full --cov")
+    assert _next(lines)[2] == "optimize: measure again; lost lines may be race paths"
+    assert not any("restore these tests" in line for line in lines)
     assert any("src/a.py:2" in line for line in lines)
 
 
