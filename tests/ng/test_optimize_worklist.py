@@ -7,7 +7,6 @@ invariants: deterministic bytes, bounded output, no raw control characters.
 from __future__ import annotations
 
 import random
-import time
 
 import pytest
 
@@ -249,9 +248,9 @@ def test_a_huge_id_is_rendered_whole_and_a_hundred_thousand_tests_stay_bounded()
     assert huge in W.render_markdown(W.build([_t(huge, call=5.0)], {}))
     timings = [_t(f"tests/d{i % 400}/test_{i % 900}.py::test_{i}", call=0.5 + (i % 7) * 0.9)
                for i in range(100_000)]
-    began = time.monotonic()
+    # The contract is the byte bound (O6). No wall-clock bound: under coverage
+    # tracing on a loaded machine it failed a real before run at 2.36 s.
     text = W.render_markdown(W.build(timings, {}))
-    assert time.monotonic() - began < 2.0
     assert len(text.encode()) <= W.MARKDOWN_MAX_BYTES
 
 
