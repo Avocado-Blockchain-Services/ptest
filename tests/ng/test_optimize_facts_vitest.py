@@ -612,6 +612,44 @@ def test_controls_session_adds_the_reporter(tmp_path):
     assert full.report is not None
 
 
+@pytest.mark.parametrize("archived", [False, True])
+def test_controls_reporter_failure_degrades_to_no_test_data(
+        tmp_path, monkeypatch, archived):
+    """R4.1 + R6.5 (final-review finding): a measuring run whose reporter copy
+    cannot be written runs without reporter or coverage tokens (the adapter
+    accepts the controls) and collect records no-test-data; no vcov dir is
+    left behind."""
+    _good_project(tmp_path)
+    session_dir = _session_dir(tmp_path)
+    if archived:
+        archive = tmp_path / "tests_archive"
+        archive.mkdir()
+        (archive / "ARCHIVE.md").write_text("# Archived tests\n")
+
+    def broken() -> bytes:
+        raise OSError("packaged reporter missing")
+
+    monkeypatch.setattr(V, "_packaged_reporter_bytes", broken)
+    config = _config()
+    controls = FACTS.controls(F.ControlRequest(
+        config, _request(coverage=True), tmp_path, session_dir,
+        "after" if archived else "before"))
+    assert controls is not None and controls.measuring is True
+    assert controls.report is None and controls.raw is None
+    assert controls.value.coverage_dir is None and controls.value.provider is None
+    assert not list(session_dir.glob("vcov-*"))
+    token = vitest_adapter.GENERATED.set(controls.value)
+    try:
+        tokens = vitest_adapter.generated_tokens(config, "full")
+    finally:
+        vitest_adapter.GENERATED.reset(token)
+    assert tokens == ((vitest_adapter.ARCHIVE_EXCLUDE_TOKEN,) if archived else ())
+    output = F.RunOutput(
+        config=config, request=_request(coverage=True), result=object(),
+        root=tmp_path, evidence=None, nodes={})
+    assert FACTS.collect(controls, output).problem == "no-test-data"
+
+
 def test_controls_scoped_full_run_measures_nothing(tmp_path):
     """R4: coverage tokens only for a full run with no caller scope."""
     _good_project(tmp_path)

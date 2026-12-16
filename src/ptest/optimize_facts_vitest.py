@@ -262,15 +262,30 @@ def _controls(request: F.ControlRequest) -> F.Controls | None:
             reporter_path, report_path = None, None
         coverage_dir: str | None = None
         provider: str | None = None
+        would_measure = False
         if (request.phase in ("before", "after")
                 and run_request.mode is C.Mode.FULL
                 and not run_request.argv and run_request.coverage):
             provider, _version = _provider(root)
-            if provider is not None:
+            would_measure = provider is not None
+            # R4.1: coverage controls need a report, so a run whose reporter
+            # copy failed gets no coverage directory at all (R6.5 records the
+            # gap as no-test-data instead of failing the run).
+            if provider is not None and report_path is not None:
                 try:
                     coverage_dir = str(S.new_coverage_dir(Path(session_dir)))
                 except (OSError, ValueError, S.SessionError):
                     coverage_dir, provider = None, None
+            else:
+                provider = None
+        if report_path is None and would_measure:
+            # A measuring run that lost its reporter: no reporter or coverage
+            # tokens, only the archive exclude if any, and collect records
+            # no-test-data.
+            return F.Controls(
+                var=vitest_adapter.GENERATED,
+                value=vitest_adapter.GeneratedControls(exclude_archive=exclude),
+                report=None, raw=None, measuring=True)
         if reporter_path is None and report_path is None and not exclude:
             return None
         # R1.2: this facts module builds the adapter's GeneratedControls
