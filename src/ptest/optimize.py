@@ -322,7 +322,10 @@ def after(*, child: str | None, dirty: bool, runs: int, reused: bool,
                 lines += _bounded(list(commits))
         reason = ("optimize: restore the listed tests first" if restore
                   else "optimize: measure again; lost lines may be race paths")
-        return Outcome(tuple(_line(t) for t in lines), _decision(K.RUN, _full(False), reason), 0)
+        # Nothing to restore means no new commit, so a plain gate is reused and
+        # measures nothing (persea smoke): force a real run.
+        return Outcome(tuple(_line(t) for t in lines),
+                       _decision(K.RUN, _full(not restore), reason), 0)
     lines = _lines(head, "a red after run: one fix attempt per failing cluster, else git revert",
                    "a reused gate has no coverage data; --again forces a real run")
     return Outcome(lines, _decision(

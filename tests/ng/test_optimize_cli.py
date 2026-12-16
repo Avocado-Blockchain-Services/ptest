@@ -781,7 +781,8 @@ def test_lost_lines_are_never_answered_with_measure(env, baseline):
     code, lines = call()
     assert code == 0
     # nothing is left to restore (persea smoke): no empty "restore these tests" list
-    assert _next(lines)[:2] == ("run", "ptest --full --cov")
+    # no restore means no new commit: a plain gate would be reused (persea smoke)
+    assert _next(lines)[:2] == ("run", "ptest --full --cov --again")
     assert _next(lines)[2] == "optimize: measure again; lost lines may be race paths"
     assert not any("restore these tests" in line for line in lines)
     assert any("src/a.py:2" in line for line in lines)

@@ -27,7 +27,8 @@
   moved into the archive no longer defers the suite through the dependency
   planner; empty directories left by a restore are no archive; the worklist
   splits a folder that holds the whole suite into files; the recipe says to
-  edit test files only.
+  edit test files only; when only unexplained lines are lost the status lists
+  no empty restore block and asks for a forced (`--again`) measure run.
 - No behaviour change without a session, except that a project's own
   unclaimed `tests_archive/` directory is now invisible to selection.
 

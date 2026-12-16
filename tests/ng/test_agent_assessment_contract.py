@@ -37,10 +37,10 @@ EXPECTED_IDS = (
 
 # Golden bytes recorded before the registry extension (RED baseline); re-recorded for 0.9.1 (the version is part of the document bytes; only the version changed).
 DOCTOR_GOLDEN_SHA256 = (
-    "70e348c7c176447f542d44131d4a65d72ef11d3ad7af0b31f146b3aaef98f9fe"
+    "386ce0463f03f5efadfa887bd1111da512d76303ad61759c3e657a058ccc0c4d"
 )
 DOCTOR_ERROR_GOLDEN_SHA256 = (
-    "43f51901185e9634693d872a022d81942bb5c614e3b7458b7586b0aec5cb2ada"
+    "fc034bcce306c729878a21f43280456e7220cb0a7abc106496e55a3afa698a79"
 )
 
 
