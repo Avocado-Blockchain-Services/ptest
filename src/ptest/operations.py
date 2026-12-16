@@ -1969,6 +1969,12 @@ def _outcome(raw: int | None, cancellation: int | None,
         # A stall verdict is never diluted by the native code: the tests
         # finished but the runner processes never exited.
         return C.Status.INCOMPLETE, 70, "ptest", None
+    if (raw is not None and cancellation is not None
+            and raw == 128 + cancellation and not incomplete):
+        # The runner exited with the conventional code for the very signal
+        # ptest cancelled the run with (vitest exits 130 on SIGINT): the run
+        # was cancelled, not failed. The exit code stays the runner's.
+        return C.Status.CANCELLED, raw, "signal", cancellation
     if raw is not None and raw > 0:
         return (C.Status.INCOMPLETE if incomplete else C.Status.FAILED,
                 raw, "runner", None)

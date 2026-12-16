@@ -866,6 +866,35 @@ def test_running_cancellation_preserves_cooperative_child_exit(case, raw, expect
     assert scheduler.reconcile(domain)[0].state is C.LeaseState.RELEASED
 
 
+@pytest.mark.parametrize("raw, status", [
+    (130, C.Status.CANCELLED), (1, C.Status.FAILED), (2, C.Status.FAILED)])
+def test_runner_exit_for_the_cancelling_signal_is_cancelled(case, raw, status):
+    """R20.18 smoke bug: vitest exits 130 on its own when ptest is Ctrl-C'd.
+    That is the cancellation, not a failure (next: must not say fix-failures);
+    any other nonzero exit still wins as a failure. The exit code stays raw."""
+    domain = case.domain()
+    ready_path = domain.root / "ready"
+    os.mkfifo(ready_path)
+    ready = os.open(ready_path, os.O_RDWR | os.O_NONBLOCK)
+    root = _command_project(case, domain, args=("cancel", str(ready_path), str(raw)))
+
+    def cancel_when_ready():
+        assert select.select([ready], [], [], 5)[0], "runner readiness watchdog expired"
+        assert os.read(ready, 5) == b"ready"
+        os.kill(os.getpid(), signal.SIGINT)
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            cancelled = pool.submit(cancel_when_ready)
+            result = _execute(root, domain)
+            cancelled.result(timeout=5)
+    finally:
+        os.close(ready)
+    assert result.status is status
+    assert result.exit_code == raw
+    assert result.runner_exit_code == raw
+
+
 def test_missing_raw_facts_without_launch_problem_cannot_invent_127(case, monkeypatch):
     domain = case.domain()
     root = _command_project(case, domain, args=("exit", "0"))

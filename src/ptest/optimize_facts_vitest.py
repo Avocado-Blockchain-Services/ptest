@@ -146,6 +146,8 @@ def _start_refusal(config: C.Config, root: Path) -> str | None:
     except Exception:
         major = None
     if major is None:
+        if not os.path.lexists(Path(root) / "node_modules" / "vitest"):
+            return "vitest-not-installed"
         return "vitest-version"
     if major < 3:
         return "vitest-old"

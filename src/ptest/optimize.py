@@ -185,6 +185,9 @@ def no_session_abort() -> Outcome:
 _REFUSALS: dict[str, tuple[K, str]] = {
     "not-pytest": (K.FIX_COMMAND,
                    "optimize supports pytest and vitest (this project runs <kind>)"),
+    "vitest-not-installed": (
+        K.TELL_USER,
+        "optimize: vitest is not installed yet (any ptest run here installs it)"),
     "vitest-version": (K.TELL_USER,
                        "optimize: the installed vitest version cannot be read"),
     "vitest-old": (K.TELL_USER, "optimize: vitest 3 or later is needed"),
