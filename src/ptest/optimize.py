@@ -323,7 +323,8 @@ def check_failed(*, child: str | None, phase: str, violations: Sequence[str]) ->
 def speed(*, child: str | None, seconds_left: float, rows: Sequence[TargetRow],
           worklist_path: str, scoped_reference: bool = False) -> Outcome:
     c = _c(child)
-    open_count = sum(1 for r in rows if r.state == "open")
+    # R11.3: a target with no reference shows "needs reference" and stays open.
+    open_count = sum(1 for r in rows if r.state in ("open", "needs reference"))
     total = len(rows)
     if scoped_reference:
         table = [

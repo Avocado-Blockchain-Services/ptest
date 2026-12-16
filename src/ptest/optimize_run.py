@@ -7,10 +7,10 @@ to advise, a run's argv, environment, output, exit status and result document
 are exactly what they were without these hooks.
 
 The hooks ask the per-runner facts layer (``optimize_facts``): ``begin``
-builds the adapter's generated controls from the facts ``Controls`` value
-(the vitest ``SessionControls`` is mapped onto the adapter's
-``GeneratedControls`` here), and ``finish`` collects, measures and discards
-through the same layer.
+sets the adapter's generated controls straight from the facts ``Controls``
+value (each facts module builds its own adapter value, so this module never
+imports an adapter), and ``finish`` collects, measures and discards through
+the same layer.
 """
 from __future__ import annotations
 
@@ -80,29 +80,11 @@ def _generated_var_and_value(facts: F.RunnerFacts, controls: F.Controls,
                              session_dir: Path | None):
     """The adapter var/value to set for this run; ``(None, None)`` sets nothing.
 
-    The pytest facts value already is the adapter's ``GeneratedControls``.
-    The vitest facts value is that module's own ``SessionControls`` and is
-    mapped onto the adapter's value here, so the optimize modules never
-    import an adapter at module level.
+    Each facts module builds its own adapter value (R1.2), so this is a
+    straight passthrough: no adapter import here, at any nesting level.
     """
     try:
-        if facts.kind is C.RunnerKind.VITEST:
-            from .adapters import vitest as vitest_adapter
-            value = controls.value
-            reporter_path = getattr(value, "reporter_path", None)
-            report_path = getattr(value, "report_path", None)
-            coverage_dir = getattr(value, "coverage_dir", None)
-            session = (str(session_dir)
-                       if session_dir is not None and
-                       (reporter_path is not None or report_path is not None
-                        or coverage_dir is not None)
-                       else None)
-            return vitest_adapter.GENERATED, vitest_adapter.GeneratedControls(
-                session_dir=session,
-                exclude_archive=bool(getattr(value, "exclude_archive", False)),
-                reporter_path=reporter_path, report_path=report_path,
-                coverage_dir=coverage_dir,
-                provider=getattr(value, "provider", None))
+        _ = (facts, session_dir)
         if controls.var is not None and controls.value is not None:
             return controls.var, controls.value
         return None, None
@@ -343,7 +325,10 @@ def _measure(ctx: RunContext, result: C.RunResult, facts: F.RunnerFacts,
         if session is None or session.phase != ctx.phase:
             return
         green = result.status is C.Status.PASSED and result.exit_code == 0
-        bad_red = _red_without_failed(result, collected, measuring)
+        # R7.5/R12 scope the red-without-failed rule to scoped-reference
+        # runners (vitest coverage tokens). Pytest keeps its 0.10.0 red path.
+        bad_red = (facts.capabilities.scoped_reference
+                   and _red_without_failed(result, collected, measuring))
         if ctx.phase == "before":
             if not green:
                 S.save(directory, replace(

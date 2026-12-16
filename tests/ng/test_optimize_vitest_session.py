@@ -721,6 +721,11 @@ def test_r20_12_no_reference_then_faster_then_open(
     text = "\n".join(lines)
     assert code == 0, lines
     assert "needs reference" in text
+    assert "1 of 1 targets open" in text
+    # The harness budget is spent (real clock vs fake session start), so the
+    # decision is budget-used; the pin is the reason is NOT "no target left".
+    assert _next(lines) == ("run ptest optimize --done speed · "
+                            "speed budget used: commit and move on")
     assert "run the target's file through ptest before editing it" in text
     S.record_references(directory, {target: 2.0})
     S.record_references(directory, {target: 1.2})
@@ -843,9 +848,9 @@ def test_r20_14_root_run_restamps_prune_once(case, fake_exec):
 # ------------------------------------------------------------------ R1.2 scan
 
 def test_r1_2_optimize_modules_import_no_adapter():
-    """R20 / R1.2: only the two facts modules import an adapter at module
-    level. The one lazy mapping of the vitest SessionControls onto the
-    adapter value lives inside optimize_run.begin, never at module top."""
+    """R20 / R1.2: only the two facts modules import an adapter, at any
+    nesting level. Each facts module builds its own adapter value, so
+    optimize_run needs no adapter import, lazy or otherwise."""
     import pathlib
     modules = ["optimize.py", "optimize_cmd.py", "optimize_run.py",
                "optimize_worklist.py", "optimize_coverage.py",
@@ -854,7 +859,7 @@ def test_r1_2_optimize_modules_import_no_adapter():
     offenders = []
     for name in modules:
         tree = ast.parse((base / name).read_text())
-        for node in tree.body:
+        for node in ast.walk(tree):
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 text = ast.dump(node)
                 if "adapter" in text:

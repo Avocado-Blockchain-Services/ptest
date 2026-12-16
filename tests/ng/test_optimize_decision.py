@@ -215,6 +215,17 @@ def test_left_slow_is_closed_in_the_speed_count():
         == "speed: 1 of 5 targets left, 1 min left"
 
 
+def test_needs_reference_stays_open_in_the_speed_count():
+    """R11.3: a target with no reference shows needs reference and stays
+    open, so with time left the phase continues instead of ending speed."""
+    rows = [O.TargetRow("t/test_a.py::t", 5.0, None, "needs reference")]
+    out = O.speed(child=None, seconds_left=60, rows=rows, worklist_path="/w",
+                  scoped_reference=True)
+    assert out.next.action is K.CONTINUE
+    assert out.next.reason == "speed: 1 of 1 targets left, 1 min left"
+    assert "1 of 1 targets open" in "\n".join(out.lines)
+
+
 def test_commands_and_hostile_children():
     assert O.optimize_command(None) == "ptest optimize"
     assert O.optimize_command("api", "done-speed") == "ptest optimize api --done speed"
