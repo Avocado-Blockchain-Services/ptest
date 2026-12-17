@@ -369,6 +369,50 @@ def test_jest_failure_preserves_native_exit(case, fake_exec_node):
     result = _run_data(completed)
     assert result["status"] == "failed"
     assert result["runner_exit_code"] == 1
+    assert "fix-failures" in completed.next_line
+
+
+def test_jest_all_lookahead_with_generated_controls_by_hand(tmp_path):
+    # D8/T2 half of J6.4: with the facts controls set by hand, a (".",)
+    # scope (the jest_all request shape) gains the archive look-ahead.
+    from ptest import config as config_api
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / ".ptest.toml").write_text(
+        "version = 1\n"
+        'project_id = "ab1234567890ab1234567890ab123456"\n'
+        "[runner]\n"
+        'kind = "jest"\n'
+        'launcher = ["node"]\n'
+        "args = []\n"
+        'test_roots = ["."]\n'
+        "workers = 1\n"
+        'lifecycle = "cooperative-process-group"\n',
+        encoding="utf-8")
+    _install_jest_entry(root)
+    resolution = config_api.resolve_config(root)
+    assert resolution.problem is None
+    config = replace(resolution.config,
+                     runner=replace(resolution.config.runner,
+                                    scope_argv=(".",)))
+    plan = C.Plan(mode=C.Mode.SCOPED, execution="scoped")
+    grant = C.Grant(run_id="12" * 16, nonce="34" * 32, slots=1,
+                    memory_estimate_mb=None, reserved_memory_mb=None,
+                    generation=0, domain_id="56" * 16)
+    attempt = C.AttemptIdentity(
+        run_id="12" * 16, attempt_id="a001",
+        resource_prefix="pt_checkout_run_a001_w000", worker_count=1)
+    token = jest_adapter.GENERATED.set(
+        jest_adapter.GeneratedControls(hide_archive=True))
+    try:
+        prepared = jest_adapter.prepare(config, plan, grant, attempt)
+    finally:
+        jest_adapter.GENERATED.reset(token)
+
+    tail = prepared.argv[prepared.argv.index("--") + 1:]
+    assert tuple(tail) == ("^(?!(?:" + str(root.resolve())
+                          + "/|(?:\\.\\./)*)tests_archive/)",)
 
 
 def test_jest_success_is_passed(case, fake_exec_node):
