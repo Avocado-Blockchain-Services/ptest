@@ -119,7 +119,7 @@ def format_coverage_unavailable(*, child: str | None, runner: str,
     unaffected, so the generic handoff rule stays safe in every repository.
     """
     who = f" {_project(child, color=color)} ·" if child else ""
-    if runner != C.RunnerKind.PYTEST.value:
+    if runner not in (C.RunnerKind.PYTEST.value, C.RunnerKind.JEST.value):
         return f"{_prefix(color=color)}{who} coverage not supported for {runner}"
     return (f"{_prefix(color=color)}{who} coverage not configured — "
             f"add [runner] coverage_args to {config_path}")
@@ -232,7 +232,7 @@ def next_step(status: C.Status,
         return None
     if selection.full_reason is not None:
         return None
-    if selection.engine == "vitest-changed":
+    if selection.engine in ("vitest-changed", "jest-changed"):
         return GATE_HINT
     if not selection.gate_recorded:
         return GATE_HINT_NO_GATE

@@ -1188,8 +1188,9 @@ def _where_payload(resolution: C.ConfigResolution, domain: C.DomainPaths | None)
     adapter_for(config.runner.kind)  # closed registry validation only
     if config.runner.kind is C.RunnerKind.PYTEST:
         inspected = pytest_adapter.inspect_capability(config)
-    elif config.runner.kind is C.RunnerKind.VITEST:
-        capped = vitest_adapter.bound(config) is not None
+    elif config.runner.kind in (C.RunnerKind.VITEST, C.RunnerKind.JEST):
+        adapter = adapter_for(config.runner.kind)
+        capped = adapter.native_bound(config) is not None
         inspected = C.Capability(
             execution=(C.ExecutionTier.BOUNDED_NATIVE if capped
                        else C.ExecutionTier.EXCLUSIVE_COMMAND),
@@ -1197,8 +1198,8 @@ def _where_payload(resolution: C.ConfigResolution, domain: C.DomainPaths | None)
             lifecycle="cooperative-process-group",
             limitations=(C.Reason(
                 code="unsupported-capability",
-                message=(vitest_adapter.VITEST_CAPPED_NOTE if capped
-                         else vitest_adapter.VITEST_EXCLUSIVE_NOTE),
+                message=(adapter.capped_note if capped
+                         else adapter.exclusive_note),
             ),),
         )
     else:
@@ -1764,7 +1765,7 @@ def _recommendation_suite_identities(packets) -> tuple[tuple[str, str, str], ...
     """
     from . import review_context as RC
 
-    runners = frozenset({"pytest", "vitest", "command"})
+    runners = frozenset({"pytest", "vitest", "jest", "command"})
     statuses = frozenset({"resolved", "partial", "unavailable"})
     identities = []
     for packet in packets:
@@ -3040,6 +3041,16 @@ def _static_dispatch(parsed: ParsedArgs, cwd: Path) -> int:
                 agents=agents,
                 from_main=parsed.from_main,
             ))
+            if (result.config is not None
+                    and result.config.runner_kind is C.RunnerKind.JEST
+                    and result.action is not C.InitAction.EXISTING):
+                # A jest project's npm test script is not what ptest runs:
+                # point at the flags it must carry instead. Stderr only,
+                # never in the --json document.
+                advice = config_api.jest_test_script_advice(
+                    result.target.parent)
+                if advice is not None:
+                    progress.emit(advice, quiet=parsed.quiet)
             applied = None
             if wants_apply and not parsed.dry_run:
                 applied = agent_rules.apply(
@@ -3563,6 +3574,11 @@ def _impact_note(impact, label: str, *, reference: str) -> str:
                 f"({impact.direct} direct · {impact.via} via importers)")
     if impact.kind == "vitest":
         return f"{head} → vitest --changed {render.terminal_text(label)}"
+    if impact.kind == "jest":
+        if getattr(impact, "jest_all", False):
+            return (f"{head} → every test (jest cannot hide tests_archive/ "
+                    "from --changedSince; add it to testPathIgnorePatterns)")
+        return f"{head} → jest --changedSince {render.terminal_text(label)}"
     return f"{head} → no tests affected"
 
 
@@ -3575,6 +3591,9 @@ def _no_run_note(impact, label: str, *, reference: str) -> str:
 
 _VITEST_REPORT = C.SelectionReport(
     engine="vitest-changed", iteration=True, run_now=None, deferred=None)
+
+_JEST_REPORT = C.SelectionReport(
+    engine="jest-changed", iteration=True, run_now=None, deferred=None)
 
 
 # A run request carries at most 256 argv tokens (128 KiB). Dynamic iteration
@@ -3663,6 +3682,14 @@ def _impact_run_request(parsed: ParsedArgs, impact, base,
     elif impact.kind == "vitest":
         mode, argv = C.Mode.SCOPED, ("--changed", base.sha or "HEAD")
         selection, conditional = _VITEST_REPORT, ()
+    elif impact.kind == "jest":
+        if getattr(impact, "jest_all", False):
+            mode, argv = C.Mode.SCOPED, (".",)
+            selection, conditional = None, ()
+        else:
+            mode, argv = C.Mode.SCOPED, (
+                "--changedSince=" + (base.sha or "HEAD"),)
+            selection, conditional = _JEST_REPORT, ()
     else:
         mode, argv = C.Mode.FULL, ()
     try:
@@ -4303,6 +4330,27 @@ def _all_under_note(typeds: tuple[str, ...]) -> str:
     return f"all tests under {shown}"
 
 
+def _jest_folder_tokens(folders: tuple[str, ...],
+                        always: tuple[str, ...]) -> tuple[str, ...]:
+    """Plain scope tokens for a jest folder run (J6.3).
+
+    Folders and named files run as typed: a child-local ``""`` (the whole
+    child, or the project root) becomes ``"."`` so an empty token is never
+    passed. No ``--changedSince``: folder patterns are anchored, so the
+    archive is unreachable through them (J20.2).
+    """
+    tokens = (tuple(local if local else "." for local in folders)
+              + tuple(always))
+    return tokens or (".",)
+
+
+def _jest_folder_note(typeds: tuple[str, ...]) -> str:
+    """Start-line note for a jest folder run (J6.3)."""
+    shown = " ".join(render.terminal_text(item) for item in typeds)
+    return (f"{shown} → every test under it "
+            "(jest cannot narrow --changedSince to a folder)")
+
+
 def _run_folder_monorepo(parsed: ParsedArgs, resolution: C.ConfigResolution,
                          domain: C.DomainPaths, split) -> int:
     """Changed-mode run for folder scopes (plus always-run files)."""
@@ -4331,6 +4379,16 @@ def _run_folder_monorepo(parsed: ParsedArgs, resolution: C.ConfigResolution,
                 f"{render.terminal_text(child_base.label)}")
         request = _run_scoped_request(parsed, argv, note=note, next_hint=True,
                                       selection=_VITEST_REPORT)
+        result = _execute(domain, target.config, request)
+        _note_run(domain, resolution.root, target.declaration, request,
+                  result, covers_project=whole)
+        _emit_reasons(result)
+        return result.exit_code
+    if impact.kind == "jest":
+        argv = _jest_folder_tokens(folders, tuple(always))
+        request = _run_scoped_request(parsed, argv,
+                                      note=_jest_folder_note(typeds),
+                                      next_hint=True)
         result = _execute(domain, target.config, request)
         _note_run(domain, resolution.root, target.declaration, request,
                   result, covers_project=whole)
@@ -4438,6 +4496,16 @@ def _run_folder_standalone(parsed: ParsedArgs,
                 f" → vitest --changed {render.terminal_text(base.label)}")
         request = _run_scoped_request(parsed, argv, note=note, next_hint=True,
                                       selection=_VITEST_REPORT)
+        result = _execute(domain, resolution.config, request)
+        _note_run(domain, resolution.root, "", request, result,
+                  covers_project=whole)
+        _emit_reasons(result)
+        return result.exit_code
+    if impact.kind == "jest":
+        argv = _jest_folder_tokens(under_roots, tuple(always))
+        request = _run_scoped_request(parsed, argv,
+                                      note=_jest_folder_note(typeds),
+                                      next_hint=True)
         result = _execute(domain, resolution.config, request)
         _note_run(domain, resolution.root, "", request, result,
                   covers_project=whole)

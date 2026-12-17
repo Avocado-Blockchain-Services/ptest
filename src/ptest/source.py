@@ -129,13 +129,13 @@ def gitignored_path_declared(config: C.Config, path: str) -> bool:
 
 def _is_non_input_output(config: C.Config, path: str) -> bool:
     """Non-input outputs (declared and built-in), plus nested node_modules
-    for vitest.
+    for vitest and jest.
 
     ``non_input_outputs`` entries are literal path prefixes, so the
     generated ``node_modules`` exemption only covers the checkout-root
     environment.  Vite also writes caches under nested ``node_modules``
-    segments (for example fixture-local installs), so for vitest
-    projects any untracked/ignored path with a ``node_modules``
+    segments (for example fixture-local installs), so for vitest and
+    jest projects any untracked/ignored path with a ``node_modules``
     directory segment is the same non-input tool output.  Tracked
     files are never filtered here (they stay inputs), pytest projects
     are unaffected, and child-scope ``../`` aliases for declared root
@@ -146,7 +146,7 @@ def _is_non_input_output(config: C.Config, path: str) -> bool:
         return True
     if in_builtin_cache(config.selection, path):
         return True
-    return (config.runner.kind is C.RunnerKind.VITEST
+    return (config.runner.kind in (C.RunnerKind.VITEST, C.RunnerKind.JEST)
             and not path.startswith("../")
             and "node_modules" in path.split("/"))
 

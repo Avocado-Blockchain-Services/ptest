@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import archive
 from . import contracts as C
+from .adapters import jest as jest_adapter
 from .monorepo import _git_blob, worktree_changed_files
 from .selection import _matches, non_input_outputs
 
@@ -57,6 +58,9 @@ class Impact:
     reference: str = ""
     selection: C.SelectionReport | None = field(
         default=None, compare=False, repr=False)
+    # J6.4: a jest run whose archive is hidden from ptest but visible to
+    # --changedSince must run every test instead of delegating to it.
+    jest_all: bool = False
     # RunRequest.conditional entries: (node id, expected fingerprint | None).
     conditional: tuple[tuple[str, str | None], ...] = ()
     decision: C.SelectionDecision | None = field(
@@ -165,6 +169,13 @@ _TRIGGER_BASENAMES = frozenset({
 
 _CONFIG_PREFIXES = ("vitest.config.", "vite.config.", "jest.config.")
 
+# Basenames that force a full run for jest only (J6.6): a babel or swc
+# config change can move every test, and jest cannot narrow --changedSince
+# to the affected subset the way the import graph can for pytest.
+_JEST_ONLY_TRIGGER_BASENAMES = frozenset({
+    ".babelrc", ".babelrc.json", ".swcrc",
+})
+
 _IGNORED_SUFFIXES = (".md", ".rst", ".txt")
 
 _IGNORED_BASENAMES = frozenset({"LICENSE", "CODEOWNERS"})
@@ -195,7 +206,7 @@ def _is_output(path: str) -> bool:
 
 def _is_code_file(path: str, kind_value: str) -> bool:
     lowered = path.lower()
-    if kind_value == C.RunnerKind.VITEST.value:
+    if kind_value in (C.RunnerKind.VITEST.value, C.RunnerKind.JEST.value):
         return any(lowered.endswith(ext) for ext in _VITEST_CODE_EXTS)
     return lowered.endswith(".py")
 
@@ -447,7 +458,8 @@ def _split_scoped(project_root: Path, config: C.Config,
     selection = config.selection
     kind_value = config.runner.kind.value
     test_roots = tuple(config.runner.test_roots)
-    graph_kinds = (C.RunnerKind.PYTEST.value, C.RunnerKind.VITEST.value)
+    graph_kinds = (C.RunnerKind.PYTEST.value, C.RunnerKind.VITEST.value,
+                   C.RunnerKind.JEST.value)
     relevant: list[str] = []
     noted: list[str] = []
     dropped = 0
@@ -556,9 +568,15 @@ def plan(top: Path | None, project_root: Path, config: C.Config,
         else:
             scoped.append(path)
     for path in scoped:
-        if _is_trigger_basename(path.rsplit("/", 1)[-1]) \
+        basename = path.rsplit("/", 1)[-1]
+        if _is_trigger_basename(basename) \
                 or _matches(path, tuple(selection.full_triggers)
                             + tuple(extra_triggers)):
+            return Impact(kind="full",
+                          reason=f"{path} is a full trigger")
+        if kind_value == C.RunnerKind.JEST.value and (
+                basename.startswith("babel.config.")
+                or basename in _JEST_ONLY_TRIGGER_BASENAMES):
             return Impact(kind="full",
                           reason=f"{path} is a full trigger")
     relevant, noted, outside = _split_scoped(project_root, config, scoped)
@@ -569,6 +587,17 @@ def plan(top: Path | None, project_root: Path, config: C.Config,
 
     if kind_value == C.RunnerKind.VITEST.value:
         return Impact(kind="vitest", changed=changed, ignored=dropped)
+    if kind_value == C.RunnerKind.JEST.value:
+        hidden = archive.ignore_dir(project_root, config) is not None
+        jest_all = False
+        if hidden:
+            try:
+                jest_all = (hidden and not jest_adapter.config_ignores_archive(
+                    Path(project_root).resolve()))
+            except Exception:
+                jest_all = False
+        return Impact(kind="jest", changed=changed, ignored=dropped,
+                      jest_all=jest_all)
     if kind_value != C.RunnerKind.PYTEST.value:
         return Impact(kind="full", changed=changed, ignored=dropped,
                       reason=f"{kind_value} has no import graph")

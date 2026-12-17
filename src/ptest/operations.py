@@ -29,6 +29,7 @@ from . import contracts as C
 from . import (ambient_fingerprint, config as config_api, executability, files,
                history, leases, monorepo, platform, progress, render, reports,
                scheduler, selection, source, stack_dumps)
+from .adapters import jest as jest_adapter
 from .adapters import pytest as pytest_adapter
 from .adapters import vitest as vitest_adapter
 from . import next_action
@@ -112,15 +113,15 @@ def estimate_test_count(config: C.Config, root: Path,
     bridge deliberately performs no collection before launch, so otherwise
     make a cheap static count of test functions in the configured test
     roots: ``def test_`` / ``async def test_`` lines for pytest, ``it(`` /
-    ``test(`` calls for vitest.  Returns None when the runner kind has no
-    countable test roots.
+    ``test(`` calls for vitest and jest.  Returns None when the runner
+    kind has no countable test roots.
     """
     if native_count is not None:
         return max(0, int(native_count))
     kind = config.runner.kind
     if kind is C.RunnerKind.PYTEST:
         suffixes = (".py",)
-    elif kind is C.RunnerKind.VITEST:
+    elif kind in (C.RunnerKind.VITEST, C.RunnerKind.JEST):
         suffixes = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
                     ".mts", ".cts")
     else:
@@ -129,7 +130,7 @@ def estimate_test_count(config: C.Config, root: Path,
     if not roots:
         return None
     hidden_archive = False
-    if kind is C.RunnerKind.VITEST:
+    if kind in (C.RunnerKind.VITEST, C.RunnerKind.JEST):
         try:
             from . import archive
             hidden_archive = archive.ignore_dir(root, config) is not None
@@ -354,14 +355,17 @@ def _project_root(config: C.Config) -> Path:
 
 def _summary(config: C.Config, plan: C.Plan, request: C.RunRequest,
              workers: int) -> C.CommandSummary:
+    coverage_config = _coverage_config(config, request)
     args = (tuple(config.runner.launcher) + tuple(config.runner.args)
-            + pytest_adapter.requested_coverage(_coverage_config(config, request)))
+            + pytest_adapter.requested_coverage(coverage_config)
+            + jest_adapter.requested_coverage(coverage_config))
     if plan.execution == "full":
         args += tuple(config.runner.full_args)
         if config.runner.kind is C.RunnerKind.PYTEST:
             args += tuple(config.runner.test_roots)
     elif plan.execution == "scoped":
-        args += tuple(request.argv)
+        if config.runner.kind is not C.RunnerKind.JEST:
+            args += tuple(request.argv)
     elif plan.execution == "selected":
         args += tuple(plan.files)
     return C.summarize_command(config.runner.kind, plan.mode, args,
@@ -833,10 +837,11 @@ def _advanced_plan(config: C.Config, request: C.RunRequest,
 def _coverage_config(config: C.Config, request: C.RunRequest) -> C.Config:
     """``config`` with this run's coverage request applied (private copy).
 
-    ``--cov`` turns on [runner] coverage_args for one pytest run; a project
-    that declares none is left as configured (spec C10).
+    ``--cov`` turns on [runner] coverage_args for one pytest or jest run;
+    a project that declares none is left as configured (spec C10).
     """
-    if (request.coverage and config.runner.kind is C.RunnerKind.PYTEST
+    if (request.coverage
+            and config.runner.kind in (C.RunnerKind.PYTEST, C.RunnerKind.JEST)
             and config.runner.coverage_args):
         return replace(config, runner=replace(config.runner,
                                               coverage_requested=True))
@@ -856,8 +861,17 @@ def _effective_config(config: C.Config, request: C.RunRequest,
     runner = replace(_coverage_config(config, request).runner,
                      workers=grant.slots)
     if plan.execution == "scoped":
-        runner = replace(runner, args=runner.args + tuple(request.argv))
-    if (request.verbose
+        if config.runner.kind is C.RunnerKind.JEST:
+            # Caller scope of a scoped jest run rides in scope_argv, never
+            # in args (the adapter translates it after `--`).
+            runner = replace(runner,
+                             scope_argv=runner.scope_argv + tuple(request.argv))
+        else:
+            runner = replace(runner, args=runner.args + tuple(request.argv))
+    if request.verbose and config.runner.kind is C.RunnerKind.JEST:
+        # ptest's -v forwards as --verbose to jest.
+        runner = replace(runner, args=tuple(runner.args) + ("--verbose",))
+    elif (request.verbose
             and config.runner.kind in (C.RunnerKind.PYTEST, C.RunnerKind.VITEST)):
         # -v in ptest's option position also makes the runner verbose. Only
         # pytest/vitest take it; literal command argv is never rewritten.
@@ -2958,9 +2972,14 @@ def _emit_start(*, checkout: C.CheckoutIdentity, config: C.Config,
     instead: the selected subset size, or the full-suite reason in words.
     """
     project = render.terminal_text(checkout.root.name)
-    measured = pytest_adapter.measures_coverage(
-        _coverage_config(config, request), plan.execution)
-    if vitest_adapter.measures_session_coverage(config, plan.execution):
+    if config.runner.kind is C.RunnerKind.JEST:
+        measured = jest_adapter.measures_coverage(
+            _coverage_config(config, request), plan.execution)
+    else:
+        measured = pytest_adapter.measures_coverage(
+            _coverage_config(config, request), plan.execution)
+    if (vitest_adapter.measures_session_coverage(config, plan.execution)
+            or jest_adapter.measures_session_coverage(config, plan.execution)):
         child = _monorepo_child(config)
         progress.emit(progress.format_session_coverage_measuring(
             child=(None if child is None
@@ -3850,14 +3869,15 @@ def _execute(domain: C.DomainPaths, config: C.Config,
         if request.mode is C.Mode.FULL and "." in config.runner.test_roots:
             raise _problem("unsupported-capability", "pytest full execution does not support a dot test root")
     elif config.runner.kind not in (C.RunnerKind.COMMAND, C.RunnerKind.VITEST,
+                                    C.RunnerKind.JEST,
                                     C.RunnerKind.GO, C.RunnerKind.CARGO):
         raise _problem("unsupported-capability", "native profile execution is deferred")
     if request.mode is not C.Mode.SCOPED and request.argv:
         raise _problem("invalid-config", "literal command arguments require scoped mode")
     # A non-native runner is exclusive unless its adapter can bound its own
-    # workers; only capped Vitest can today, everything else keeps the whole
-    # machine.
-    if (not native_runner and config.runner.kind is not C.RunnerKind.VITEST
+    # workers; only a capped native runner shares the machine, everything
+    # else keeps the whole machine.
+    if (not native_runner and not adapter.caps_natively
             and not adapter.requires_exclusive(config)):
         raise _problem("unsupported-capability", "command execution requires exclusive admission")
     run_id = secrets.token_hex(16)
@@ -3933,11 +3953,25 @@ def _execute(domain: C.DomainPaths, config: C.Config,
     # pytest-cov pair must qualify for the parallel tier.
     tier_config = _coverage_config(config, request)
     if plan.execution == "scoped" and request.argv:
+        if config.runner.kind is C.RunnerKind.JEST:
+            tier_config = replace(
+                tier_config, runner=replace(
+                    tier_config.runner,
+                    scope_argv=(tuple(tier_config.runner.scope_argv)
+                                + tuple(request.argv))))
+        else:
+            tier_config = replace(
+                tier_config, runner=replace(
+                    tier_config.runner,
+                    args=tuple(tier_config.runner.args) + tuple(request.argv)))
+    if request.verbose and config.runner.kind is C.RunnerKind.JEST:
+        # The forwarded --verbose joins the same effective args the adapter
+        # binds.
         tier_config = replace(
             tier_config, runner=replace(
                 tier_config.runner,
-                args=tuple(tier_config.runner.args) + tuple(request.argv)))
-    if (request.verbose
+                args=tuple(tier_config.runner.args) + ("--verbose",)))
+    elif (request.verbose
             and config.runner.kind in (C.RunnerKind.PYTEST, C.RunnerKind.VITEST)):
         # The forwarded -v joins the same effective args the adapter binds.
         tier_config = replace(
@@ -3956,12 +3990,13 @@ def _execute(domain: C.DomainPaths, config: C.Config,
         and not request.setup_only
         and _required_setup_state(config, checkout, domain) is not None)
     # A non-native runner reserves the whole machine unless ptest can bound
-    # it: today only Vitest 3+ with statically known worker settings. The
-    # decision is made once, on the same effective args the adapter binds,
-    # and handed to prepare so admission and the command always agree.
-    vitest_bound = (vitest_adapter.bound(tier_config)
-                    if config.runner.kind is C.RunnerKind.VITEST else None)
-    bounded_runner = vitest_bound is not None
+    # it through its adapter: a capped native runner shares the machine, an
+    # unknown one keeps it whole. The decision is made once, on the same
+    # effective args the adapter binds, and handed to prepare so admission
+    # and the command always agree.
+    runner_bound = (adapter.native_bound(tier_config)
+                    if adapter.caps_natively else None)
+    bounded_runner = runner_bound is not None
     exclusive_admission = not native_runner and not bounded_runner
     # A qualified xdist pytest project requests its tier worker count on
     # the basic path. An advanced full or scoped run may do the same: a
@@ -3992,9 +4027,9 @@ def _execute(domain: C.DomainPaths, config: C.Config,
             # than --workers.
             requested_slots = (config.runner.workers if config.runner.workers > 1
                                else max(1, (scheduler.effective_limits(domain).max_slots or 2) // 2))
-            if vitest_bound.limit is not None:
+            if runner_bound.limit is not None:
                 # Never raise a ceiling the project set itself.
-                requested_slots = min(requested_slots, vitest_bound.limit)
+                requested_slots = min(requested_slots, runner_bound.limit)
             project_slots = min(requested_slots, 64)
             if request.workers is not None:
                 requested_slots = min(requested_slots, request.workers)
@@ -4174,8 +4209,8 @@ def _execute(domain: C.DomainPaths, config: C.Config,
             if (advanced and plan.execution == "selected"
                 and history_view.baseline is not None)
             else None)
-        decision = (vitest_adapter.DECISION.set(vitest_bound)
-                    if config.runner.kind is C.RunnerKind.VITEST else None)
+        decision = (adapter.decision.set(runner_bound)
+                    if adapter.decision is not None else None)
         try:
             prepared = (adapter.prepare_advanced(
                 effective, plan, grant, attempt,
@@ -4185,12 +4220,12 @@ def _execute(domain: C.DomainPaths, config: C.Config,
             # No guard exists yet, so an adapter rejection must not leave a
             # never-registered GRANTED lease charging the checkout.
             if decision is not None:
-                vitest_adapter.DECISION.reset(decision)
+                adapter.decision.reset(decision)
                 decision = None
             scheduler.cancel_pending(domain, ticket, owner)
             raise
         if decision is not None:
-            vitest_adapter.DECISION.reset(decision)
+            adapter.decision.reset(decision)
         prepared = replace(prepared, env_updates=prepared.env_updates + (
             ("PTEST_PROJECT_ID", checkout.project_id),
             ("PTEST_CHECKOUT_ID", checkout.checkout_id),
