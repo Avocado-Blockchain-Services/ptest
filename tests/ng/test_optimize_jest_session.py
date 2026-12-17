@@ -208,13 +208,16 @@ def test_r24_command_project_is_refused_end_to_end(
 
 def test_start_refuses_without_a_readable_jest_version(
         case, monkeypatch, capsys, fake_exec):
-    """J17 row 1: no jest install refuses before any session exists."""
+    """J17 row 1: no jest install refuses before any session exists. With no
+    node_modules/jest at all the line says it is not installed yet (the 0.11
+    vitest smoke found a fresh worktree hit the version wording)."""
     domain = case.domain()
     root = _project(case, domain, fake_exec, install=False)
     code, lines = _call(monkeypatch, capsys, domain, root, "--start")
     assert code == 2
     assert _next(lines) == (
-        "tell-user · optimize: the installed jest version cannot be read")
+        "tell-user · optimize: jest is not installed yet "
+        "(any ptest run here installs it)")
     assert _dir(domain, root, create=False) is None
 
 
