@@ -47,6 +47,19 @@ def _live(domain):
             if lease.state not in _TERMINAL]
 
 
+def _deliverable(signum):
+    """Make SIGHUP deliverable when a detached launcher left it ignored.
+
+    ``run_exclusive`` keeps an ignored SIGHUP ignored by design (nohup),
+    so a test that delivers SIGHUP must restore the default first.
+    Returns the ambient disposition so the test can put it back.
+    """
+    ambient = signal.getsignal(signum)
+    if signum == signal.SIGHUP and ambient == signal.SIG_IGN:
+        signal.signal(signum, signal.SIG_DFL)
+    return ambient
+
+
 @pytest.mark.parametrize("code", [0, 1, 2, 70, 255])
 def test_exit_code_passthrough(case, code):
     domain = case.domain(slots=2)
@@ -143,6 +156,7 @@ def test_hangup_while_running_stops_the_command(case, tmp_path):
     # ptest reaches the command's group as SIGTERM, never as a crash.
     domain = case.domain(slots=2)
     repo = _repo(domain)
+    ambient = _deliverable(signal.SIGHUP)
     previous = signal.getsignal(signal.SIGHUP)
 
     def hang_up() -> bool:
@@ -151,9 +165,12 @@ def test_hangup_while_running_stops_the_command(case, tmp_path):
 
     # A bounded deadline: if SIGHUP stopped reaching the command, the run
     # ends at it (70) instead of blocking for the 86400 s guard maximum.
-    code, _ = _observed_run(domain, repo, tmp_path, hang_up, timeout_s=30)
-    assert code == 128 + signal.SIGTERM
-    assert signal.getsignal(signal.SIGHUP) == previous
+    try:
+        code, _ = _observed_run(domain, repo, tmp_path, hang_up, timeout_s=30)
+        assert code == 128 + signal.SIGTERM
+        assert signal.getsignal(signal.SIGHUP) == previous
+    finally:
+        signal.signal(signal.SIGHUP, ambient)
     assert _live(domain) == []
 
 
@@ -292,13 +309,15 @@ def test_queued_signal_cancels_and_returns_128_plus_signum(
         return state
 
     monkeypatch.setattr(operations, "_poll_with_retry", poll_then_signal)
+    ambient = _deliverable(signum)
     previous = signal.getsignal(signum)
     try:
         code = _run(domain, ("sh", "-c", "exit 0"), repo)
+        assert signal.getsignal(signum) == previous
     finally:
         released = release()
+        signal.signal(signum, ambient)
     assert released
-    assert signal.getsignal(signum) == previous
     assert sent, "the exclusive request was never queued"
     assert code == 128 + int(signum)
     rows = {lease.run_id: lease for lease in scheduler.reconcile(domain)}
@@ -375,10 +394,14 @@ def test_unregistered_cancel_is_the_callers_signal(
     domain = case.domain(slots=2)
     repo = _repo(domain)
     sent = signal.SIGTERM if signum == signal.SIGHUP else signum
-    _stub_guard(monkeypatch, signum, 128 + int(sent))
-    assert _run(domain, ("true",), repo) == 128 + int(signum)
-    assert [line for line in capsys.readouterr().err.splitlines()
-            if line.startswith("ptest: ")] == []
+    ambient = _deliverable(signum)
+    try:
+        _stub_guard(monkeypatch, signum, 128 + int(sent))
+        assert _run(domain, ("true",), repo) == 128 + int(signum)
+        assert [line for line in capsys.readouterr().err.splitlines()
+                if line.startswith("ptest: ")] == []
+    finally:
+        signal.signal(signum, ambient)
     assert _live(domain) == []
 
 

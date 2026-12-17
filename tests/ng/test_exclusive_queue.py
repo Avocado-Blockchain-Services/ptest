@@ -367,6 +367,8 @@ def test_hangup_while_running_exits_129_when_command_traps_term(
     repo = make_repo(domain)
     release = Fifo(tmp_path / "release.fifo")
     procs = []
+    # The spawned CLI inherits this process's SIGHUP disposition.
+    ambient = _deliverable(signal.SIGHUP)
     try:
         running = spawn(domain, repo, sys.executable, "-c", _TRAP_TERM,
                         str(release.path), options=_OPTIONS)
@@ -378,6 +380,7 @@ def test_hangup_while_running_exits_129_when_command_traps_term(
         release.release()
         reap(procs)
         release.close()
+        signal.signal(signal.SIGHUP, ambient)
     assert out == b"trapped", err  # SIGTERM, not SIGHUP, reached it
     assert code == 128 + signal.SIGHUP, err
     assert err == b""
@@ -408,6 +411,20 @@ _TERMINAL = {C.LeaseState.RELEASED, C.LeaseState.CANCELLED}
 def _live(domain):
     return [lease for lease in scheduler.reconcile(domain)
             if lease.state not in _TERMINAL]
+
+
+def _deliverable(signum):
+    """Make SIGHUP deliverable when a detached launcher left it ignored.
+
+    ``run_exclusive`` keeps an ignored SIGHUP ignored by design (nohup),
+    so a test that delivers SIGHUP must restore the default first —
+    including in a spawned CLI child, which inherits this disposition.
+    Returns the ambient disposition so the test can put it back.
+    """
+    ambient = signal.getsignal(signum)
+    if signum == signal.SIGHUP and ambient == signal.SIG_IGN:
+        signal.signal(signum, signal.SIG_DFL)
+    return ambient
 
 
 @pytest.mark.parametrize("seam", ["granted", "guard-launch"])
@@ -442,12 +459,16 @@ def test_signal_in_granted_window_cancels(case, tmp_path, monkeypatch,
             return real(domain_, grant, *args, **kwargs)
 
         monkeypatch.setattr(operations, "_run_guard", step)
+    ambient = _deliverable(signum)
     previous = signal.getsignal(signum)
-    code = exclusive.run_exclusive(
-        domain, ("sh", "-c", 'touch "$1"', "sh", str(marker)), repo,
-        queue_timeout_s=60, timeout_s=30, quiet=True, verbose=False)
+    try:
+        code = exclusive.run_exclusive(
+            domain, ("sh", "-c", 'touch "$1"', "sh", str(marker)), repo,
+            queue_timeout_s=60, timeout_s=30, quiet=True, verbose=False)
+        assert signal.getsignal(signum) == previous
+    finally:
+        signal.signal(signum, ambient)
     assert sent, "the window was never reached"
-    assert signal.getsignal(signum) == previous
     assert code == 128 + int(signum)
     assert not marker.exists()
     assert [line for line in capsys.readouterr().err.splitlines()
