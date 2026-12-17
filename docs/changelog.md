@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.3
+
+- Documentation only; no behaviour change. The README covers Jest (runner,
+  worker cap with `--maxWorkers`, coverage through Jest's own options),
+  `ptest optimize` on pytest, Vitest and Jest (phases, archive, the
+  `testPathIgnorePatterns` step for Jest), the whole-machine waiting line,
+  new troubleshooting rows, and the current release steps. The support
+  matrix gains Jest and `ptest optimize` rows, and ptest's own agent skills
+  name jest (`ptest rules --apply`).
+
 ## 0.12.2
 
 - `ptest optimize`: a target's latest time counts only while its test file

@@ -3,8 +3,8 @@
 **Run only the tests your change reaches — locally, in parallel, safely next to
 other runs.**
 
-ptest is a local-first test coordinator for pytest and Vitest projects, and
-runs Go (`go test ./...`) and Cargo (`cargo test --tests`) suites too. It sits in front of your test runner and:
+ptest is a local-first test coordinator for pytest, Vitest and Jest projects,
+and runs Go (`go test ./...`) and Cargo (`cargo test --tests`) suites too. It sits in front of your test runner and:
 
 - **runs the tests your edit reaches**, found from `git diff` and a static
   import graph — no coverage run, no baseline, no setup step;
@@ -145,7 +145,7 @@ earning reusable proof.
 A failed or incomplete full rerun withdraws the corresponding proof, including
 across worktrees; an older delayed success cannot restore it.
 
-`ptest init` looks at the repository, detects pytest/Vitest/Go/Cargo projects
+`ptest init` looks at the repository, detects pytest/Vitest/Jest/Go/Cargo projects
 (including several in one monorepo), writes a `.ptest.toml` per project, and
 reports what it found:
 
@@ -201,14 +201,35 @@ stands in for `--full --cov`. Declaring coverage (in `args` or
 `coverage_args`) puts a pytest project in the full mode; only measuring it
 became optional.
 
+Jest projects take `coverage_args` too, with Jest's own options (every token
+starts with `--coverage` or `--collectCoverage`, e.g. `["--coverage"]`); the
+gate is Jest's `coverageThreshold`. Vitest projects have no `coverage_args`:
+`--cov` there says coverage is not supported.
+
 ### Slow suite: `ptest optimize`
 
 `ptest optimize` is a guided cleanup of a slow suite: the coding agent archives
 clear duplicate tests and speeds up the slowest ones while ptest measures
-covered lines before and after. Only you start it (`ptest optimize --start`,
-optionally `--budget <hours>`); it can take all night. ptest never edits or
-deletes a test, and archived tests stay under `tests_archive/` for you to
-review. The recipe the agent follows is `ptest guide optimize`; the syntax is
+covered lines before and after. It works on pytest, Vitest and Jest projects.
+After a full run ptest says when it is worth it
+(`ptest: slow tests: 41 of 57 min could be saved …`); only you start it
+(`ptest optimize --start`, optionally `--budget <hours>`, default 4; in a
+monorepo name the child first). It can take all night.
+
+A session moves through phases: before (measure with `ptest --full --cov`),
+prune (archive clear duplicates), speed (one attempt at each slow target),
+after (measure again and compare covered lines), finished. `ptest optimize`
+shows where it stands; `--done prune`, `--done speed` and `--abort` move or
+end it, and every command ends with one `ptest: next:` line for the agent.
+
+ptest never edits or deletes a test. Archived tests move with `git mv` into
+`tests_archive/`, listed in `tests_archive/ARCHIVE.md`, for you to review; the
+archive is never run, selected or counted as a change. On Vitest and Jest
+projects the rows are whole test files (`*.test.*`/`*.spec.*`, snapshots move
+with them), and a target's time counts as faster only while its file still
+has the bytes that were measured. A Jest project needs
+`<rootDir>/tests_archive/` in `testPathIgnorePatterns` before `--start`.
+The recipe the agent follows is `ptest guide optimize`; the syntax is
 `ptest help optimize`.
 
 ### Reuse without coverage
@@ -479,11 +500,20 @@ Every run ends with exactly one final line, `ptest: next: <action> [command] · 
   `vitest run` that reserves the whole machine. Suites that share a fixed
   port or database across worktrees should declare a `[resources] locks`
   name so their runs never overlap.
+- **Jest 29 and later**: Jest reads no worker count from the environment, so
+  ptest passes `--maxWorkers=<n>`: the granted slots, never more than a
+  literal `maxWorkers` in the Jest config. That needs a plain config ptest
+  can read (one `jest.config.*` or the `jest` key of `package.json`, with no
+  `projects`, `preset` or imported config). Worker or config flags in the
+  args, a `preset`, a wrapper such as `next/jest`, or any config ptest cannot
+  read keep one exclusive Jest run that reserves the whole machine.
 - **Many runs at once**: every ptest on the machine shares one slot budget.
   Extra runs queue instead of oversubscribing the CPU, and the waiting line
   says why: slots (`waiting for 2 slots (1 of 8 free)`) or what really holds
   the run (`waiting: an exclusive run holds the whole machine`, the job limit,
-  a held lock, the same checkout, or earlier queued runs).
+  a held lock, the same checkout, or earlier queued runs). A run that itself
+  needs the whole machine says
+  `waiting: this run needs the whole machine; 2 runs are still active`.
 - **Setup** runs before the tests when its required paths are missing or its
   lockfile changed, and is skipped otherwise. `ptest init` picks it from the
   project:
@@ -662,6 +692,9 @@ rate. The same section is added to `recommendations.md` after an online run.
 | a plugin is refused | it re-runs or distributes tests: add `-p no:<name>` to `[runner] args` |
 | tests fail with `ModuleNotFoundError` for an optional dependency | ptest installs the test deps only; add the extra to `[setup] argv` (e.g. `--all-extras` or `--extra azure` for `uv sync`) |
 | `ptest: update available: …` | `ptest update` (safe while other runs are active) |
+| `jest is not installed yet` / `vitest is not installed yet` | a fresh checkout has no `node_modules`: run the project's install (`npm ci`) first |
+| `ptest optimize --start` refused on a Jest project | add `"<rootDir>/tests_archive/"` to `testPathIgnorePatterns` and commit it |
+| `ptest: slow tests: …` | advice for you: `ptest optimize --start` when you can leave it running |
 
 Every command has help: `ptest help`, `ptest help run`, `ptest help init`,
 `ptest doctor --help`.
@@ -675,20 +708,21 @@ git clone https://github.com/Avocado-Blockchain-Services/ptest && cd ptest
 uv sync --locked --extra test
 .venv/bin/ptest                         # the changed tests
 .venv/bin/ptest tests/ng/test_impact.py
-.venv/bin/ptest --full                  # ~4,400 tests, parallel, ~4 minutes
+.venv/bin/ptest --full                  # ~9,400 tests, parallel, ~8 minutes
 ```
 
 Releasing (maintainers):
 
 ```sh
-# bump version: pyproject.toml, src/ptest/contracts.py, uv.lock, version tests
+# bump version: pyproject.toml, src/ptest/contracts.py, uv.lock, version tests,
+# the doctor golden hashes in tests/ng/test_agent_assessment_contract.py, docs/changelog.md
 .venv/bin/python scripts/export-schemas.py --check
-.venv/bin/ptest --full
-git tag vX.Y.Z && git push origin main vX.Y.Z
+.venv/bin/ptest --full --cov
+git tag -a vX.Y.Z -m "ptest X.Y.Z" && git push origin main vX.Y.Z
 uv build --wheel --out-dir /tmp/dist
 scripts/build-release-assets.py --ptest-wheel /tmp/dist/ptest_ng-X.Y.Z-py3-none-any.whl \
     --version X.Y.Z --out /tmp/assets
-gh release create vX.Y.Z /tmp/assets/* --title "ptest X.Y.Z" --notes-file notes.md
+gh release create vX.Y.Z /tmp/assets/* --verify-tag --title "ptest X.Y.Z" --notes-file notes.md
 ```
 
 `get.sh` always installs the release marked *latest*.

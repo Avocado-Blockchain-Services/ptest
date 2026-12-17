@@ -35,12 +35,12 @@ EXPECTED_IDS = (
     "SELECT-001", "TIMING-001", "PARALLEL-001",
 )
 
-# Golden bytes recorded before the registry extension (RED baseline); re-recorded for 0.12.2 (the version is part of the document bytes; only the version changed).
+# Golden bytes recorded before the registry extension (RED baseline); re-recorded for 0.12.3 (the version is part of the document bytes; only the version changed).
 DOCTOR_GOLDEN_SHA256 = (
-    "0133dd8d5dbfc4f98f065b7fe16f7bf8d2f1079d1ebef5cdcd9ac70b0a443f45"
+    "e6afd7bdfe4ebe931c53e4bf325929395b99b16e0bfd64d1236b871ef5b3eeb2"
 )
 DOCTOR_ERROR_GOLDEN_SHA256 = (
-    "78c4e4c634979d35849ccef9add8c4f3e549e310812247d2575c3bb8f1bebee5"
+    "af9ba45eceaea44f210b550fb311c43c5bfe2a78667c5c2a1d81242248614bf4"
 )
 
 

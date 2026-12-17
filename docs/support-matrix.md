@@ -9,6 +9,8 @@ Support labels are evidence levels, not guesses:
 | Advanced selection and baseline promotion | Unverified | Requires advanced-capability adoption evidence |
 | Independent pytest adoption | Blocked-unverified | Public immutable checkout and dependency setup still need an authorized run |
 | Independent Vitest adoption | Blocked-unverified | Public immutable checkout, Yarn availability, and lifecycle disclosure still need an authorized run |
+| Jest runner (29+) | Implemented; smoke-tested on next.js `examples/with-jest` (Jest 29.7, `next/jest`, admitted exclusively) | Bounded `--maxWorkers` admission and TypeScript configs still need a real-project run |
+| `ptest optimize` | Smoke-tested on pytest (ptest's own suite), Vitest (a client monorepo web child) and Jest (`examples/with-jest`) | Multi-project Vitest/Jest configs are refused, not supported |
 | Linux local filesystem | Observed platform scope | Only the measured runner/launcher tuple is supported |
 | macOS (arm64, x86_64) | Release bundles built and validated; unverified on real hardware | Repeat the install/lifecycle/adapter matrix on actual macOS |
 | Windows, hosted services, cloud APIs | Out of scope for v1 | ptest remains local-only |
