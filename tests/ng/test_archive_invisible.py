@@ -16,10 +16,12 @@ from pathlib import Path
 import pytest
 
 from ptest import archive as A
+from ptest.adapters import jest as _jest_adapter
 from ptest import contracts as C
 from ptest import executability as E
 from ptest import impact as I
 from ptest import init_smoke as SMOKE
+from ptest import operations as OPS
 from ptest import selection_ingest as ING
 from ptest import selection_planner as PL
 from ptest import source_index as SX
@@ -684,3 +686,203 @@ def test_ingest_drops_hidden_vitest_node_ids(tmp_path):
     assert run.complete
     assert set(run.nodes) == {"src/a.test.ts"}
     assert not any(A.is_archive_path(p) for p in _all_paths(run))
+
+
+# --- jest archive invisibility (J20, J6.4, T5) --------------------------------
+#
+# A full jest run hides tests_archive/ with the J20 look-ahead only when
+# ARCHIVE.md is present and no config claims the directory; a literal
+# -o/--onlyChanged scope is refused (J20.4); bare ptest after archiving
+# routes every test with the J6.4 note, or back to --changedSince when the
+# jest config ignores the archive. Candidates and estimate skip the archive
+# for jest, as they do for vitest.
+
+JEST_A = "test('a', () => {});\n"
+
+
+def _jest_config(test_roots=("src",)):
+    return C.Config(
+        runner=C.RunnerConfig(kind=C.RunnerKind.JEST, launcher=("node",),
+                              test_roots=test_roots),
+        setup=None, resources=C.ResourceConfig(),
+        selection=C.SelectionPolicy(enabled=False, closed_inputs=False),
+        project_id="ab" * 16)
+
+
+def _jest_tree_with_archive(root):
+    write_file(root / "src/a.test.js", JEST_A)
+    write_file(root / "tests_archive/ARCHIVE.md", ARCHIVE_MD)
+    write_file(root / "tests_archive/src/old.test.js", JEST_A)
+
+
+def test_iter_candidates_skips_hidden_archive_for_jest(tmp_path):
+    _jest_tree_with_archive(tmp_path)
+    config = _jest_config()
+    found = list(E.iter_candidates(
+        tmp_path, ".", C.RunnerKind.JEST, [200], config=config))
+    assert "src/a.test.js" in found
+    assert "tests_archive/src/old.test.js" not in found
+
+
+def test_iter_candidates_without_archive_md_hides_nothing(tmp_path):
+    _jest_tree_with_archive(tmp_path)
+    (tmp_path / "tests_archive/ARCHIVE.md").unlink()
+    config = _jest_config()
+    found = list(E.iter_candidates(
+        tmp_path, ".", C.RunnerKind.JEST, [200], config=config))
+    assert "src/a.test.js" in found
+    assert "tests_archive/src/old.test.js" in found
+
+
+def test_iter_candidates_claimed_archive_is_not_skipped_for_jest(tmp_path):
+    _jest_tree_with_archive(tmp_path)
+    config = _jest_config(test_roots=("tests_archive",))
+    found = list(E.iter_candidates(
+        tmp_path, "tests_archive", C.RunnerKind.JEST, [100], config=config))
+    assert "tests_archive/src/old.test.js" in found
+
+
+def test_choose_candidate_skips_hidden_archive_for_jest(tmp_path):
+    _jest_tree_with_archive(tmp_path)
+    config = _jest_config()
+    assert (SMOKE.choose_candidate(tmp_path, C.RunnerKind.JEST, (".",),
+                                   config=config) == "src/a.test.js")
+
+
+def test_estimate_skips_the_hidden_archive_for_jest(tmp_path):
+    write_file(tmp_path / "tests/a.test.js", JEST_A)
+    write_file(tmp_path / "tests/b.test.js", JEST_A)
+    write_file(tmp_path / "tests_archive/tests/old.test.js", JEST_A)
+    write_file(tmp_path / "tests_archive/ARCHIVE.md", ARCHIVE_MD)
+    config = _jest_config(test_roots=(".",))
+    assert OPS.estimate_test_count(config, tmp_path) == 2
+
+
+def _jest_e2e_project(case, domain, fake_exec_node):
+    """A committed jest project whose ``node`` only records argv."""
+    root = case.project(domain, kind="jest")
+    node = str(fake_exec_node(root))
+    project_id = (root / ".ptest.toml").read_text(encoding="utf-8").split(
+        'project_id = "', 1)[1].split('"', 1)[0]
+    (root / ".ptest.toml").write_text(
+        "version = 1\n"
+        f'project_id = "{project_id}"\n'
+        "[runner]\n"
+        'kind = "jest"\n'
+        f"launcher = {json.dumps([node])}\n"
+        "args = []\n"
+        "full_args = []\n"
+        "coverage_args = []\n"
+        'test_roots = ["."]\n'
+        "workers = 1\n"
+        'lifecycle = "cooperative-process-group"\n'
+        "[selection]\n"
+        'non_input_outputs = ["node_modules", "node-record.json", '
+        '"node-exit"]\n',
+        encoding="utf-8")
+    entry = root / "node_modules" / "jest" / "bin" / "jest.js"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.write_text("// fake jest\n", encoding="utf-8")
+    (root / "node_modules" / "jest" / "package.json").write_text(
+        json.dumps({"name": "jest", "version": "30.5.2"}),
+        encoding="utf-8")
+    (root / "package.json").write_text(json.dumps({"name": "proj"}),
+                                       encoding="utf-8")
+    write_file(root / "tests/a.test.js", JEST_A)
+    write_file(root / "src/a.js", "function f() {\n  return 1\n}\n")
+    write_file(root / ".gitignore",
+               "node_modules/\nnode-record.json\nnode-exit\norder.log\n"
+               "ptest-result-*.json\n")
+    init_git_repo(root)
+    return root
+
+
+def _node_argv(root):
+    return json.loads((root / "node-record.json").read_text(
+        encoding="utf-8"))["argv"]
+
+
+def test_full_run_with_archive_carries_lookahead_once(case, fake_exec_node):
+    """J20: a full run with ARCHIVE.md (unclaimed) carries the look-ahead
+    exactly once."""
+    domain = case.domain()
+    root = _jest_e2e_project(case, domain, fake_exec_node)
+    (root / "tests_archive").mkdir()
+    (root / "tests_archive" / "ARCHIVE.md").write_text(ARCHIVE_MD)
+    completed = case.invoke(domain, root, "--full", timeout=60)
+    assert completed.code == 0, completed.stderr.decode()
+    argv = _node_argv(root)
+    lookahead = _jest_adapter.archive_pattern(str(root.resolve()))
+    assert argv.count(lookahead) == 1
+    assert argv[argv.index("--") + 1:] == [lookahead]
+
+
+def test_full_run_with_claimed_archive_carries_no_lookahead(
+        case, fake_exec_node):
+    """J20: a full run with the archive claimed by config hides nothing."""
+    domain = case.domain()
+    root = _jest_e2e_project(case, domain, fake_exec_node)
+    (root / "tests_archive").mkdir()
+    (root / "tests_archive" / "ARCHIVE.md").write_text(ARCHIVE_MD)
+    with open(root / ".ptest.toml", "a", encoding="utf-8") as handle:
+        handle.write('ignored_inputs = ["tests_archive"]\n')
+    completed = case.invoke(domain, root, "--full", timeout=60)
+    assert completed.code == 0, completed.stderr.decode()
+    argv = _node_argv(root)
+    assert "--" not in argv
+    assert not any(token.startswith("^(") for token in argv)
+
+
+@pytest.mark.parametrize("flag", ["-o", "--onlyChanged"])
+def test_literal_changed_flag_with_archive_is_refused(
+        case, fake_exec_node, flag):
+    """J20.4: a literal -o/--onlyChanged scope with a hidden archive is
+    refused before node starts."""
+    domain = case.domain()
+    root = _jest_e2e_project(case, domain, fake_exec_node)
+    (root / "tests_archive").mkdir()
+    (root / "tests_archive" / "ARCHIVE.md").write_text(ARCHIVE_MD)
+    completed = case.invoke(domain, root, "--", flag, timeout=60)
+    assert completed.code == 2
+    assert (f"cannot hide tests_archive/ from {flag}"
+            in completed.stderr.decode())
+    assert not (root / "node-record.json").exists()
+
+
+def test_bare_run_after_archiving_runs_every_test_with_note(
+        case, fake_exec_node):
+    """J6.4: bare ptest after archiving (config ignores nothing) runs '.'
+    with the look-ahead and the J6.4 note."""
+    domain = case.domain()
+    root = _jest_e2e_project(case, domain, fake_exec_node)
+    (root / "tests_archive").mkdir()
+    (root / "tests_archive" / "ARCHIVE.md").write_text(ARCHIVE_MD)
+    write_file(root / "src/a.js", "function f() {\n  return 2\n}\n")
+    completed = case.invoke(domain, root, timeout=60)
+    assert completed.code == 0, completed.stderr.decode()
+    argv = _node_argv(root)
+    lookahead = _jest_adapter.archive_pattern(str(root.resolve()))
+    assert argv[argv.index("--") + 1:] == [lookahead]
+    assert ("every test (jest cannot hide tests_archive/ from "
+            "--changedSince" in completed.stderr.decode())
+
+
+def test_bare_run_with_config_ignore_uses_changed_since(
+        case, fake_exec_node):
+    """J6.4: bare ptest with testPathIgnorePatterns claiming the archive
+    delegates to --changedSince with no look-ahead."""
+    domain = case.domain()
+    root = _jest_e2e_project(case, domain, fake_exec_node)
+    (root / "tests_archive").mkdir()
+    (root / "tests_archive" / "ARCHIVE.md").write_text(ARCHIVE_MD)
+    write_file(root / "jest.config.js",
+               "module.exports = {testPathIgnorePatterns: "
+               "['<rootDir>/tests_archive/']};\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "ignore archive")
+    write_file(root / "src/a.js", "function f() {\n  return 2\n}\n")
+    completed = case.invoke(domain, root, timeout=60)
+    assert completed.code == 0, completed.stderr.decode()
+    argv = _node_argv(root)
+    assert any(token.startswith("--changedSince=") for token in argv)
+    assert "--" not in argv
