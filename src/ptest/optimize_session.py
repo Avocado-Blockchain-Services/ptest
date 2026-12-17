@@ -33,9 +33,10 @@ from . import files, history
 
 SCHEMA_VERSION = 2
 DIR_NAME = "optimize"
-RUNNERS = ("pytest", "vitest")
+RUNNERS = ("pytest", "vitest", "jest")
 PRUNE_CAP_NO_DEPS_S = 1800
 REPORTER_COPY = "ptest-vitest-reporter.mjs"
+JEST_REPORTER_COPY = "ptest-jest-reporter.cjs"
 PHASES = ("before", "prune", "speed", "after", "finished")
 DEFAULT_BUDGET_H = 4.0
 MIN_BUDGET_H = 0.5
@@ -63,6 +64,7 @@ BOUNDS: Mapping[str, int] = {
     "times.after.json": 8 * _MIB,
     "references.json": 256 * 1024,
     REPORTER_COPY: 64 * 1024,
+    JEST_REPORTER_COPY: 64 * 1024,
 }
 _KEPT = ("mark.json", "last.json")
 _ID_MAX = 4096
@@ -72,6 +74,7 @@ _PART = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _RAW = re.compile(r"cov-[0-9a-f]{32}\.json")
 _TIMES = re.compile(r"times-[0-9a-f]{32}\.json")
 _VCOV = re.compile(r"vcov-[0-9a-f]{32}")
+_JCOV = re.compile(r"jcov-[0-9a-f]{32}")
 _YARDSTICK_FILES = (".ptest.toml", "pyproject.toml", "pytest.ini", "tox.ini",
                     "setup.cfg", ".coveragerc")
 _JSON_REPORT = re.compile(r"--cov-report(?:=|[\s\"',]+)json(?![\w-])")
@@ -700,15 +703,35 @@ def new_coverage_dir(directory: Path) -> Path:
     return path
 
 
+def new_jest_coverage_dir(directory: Path) -> Path:
+    """Create an empty ``jcov-<32 hex>`` directory (jest), mode 0700."""
+    path = directory / f"jcov-{secrets.token_hex(16)}"
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        raise ValueError("a coverage directory already exists") from None
+    except OSError:
+        raise SessionError("unavailable", path.name) from None
+    try:
+        os.chmod(path, 0o700)
+        if not stat.S_ISDIR(os.lstat(path).st_mode):
+            raise SessionError("damaged", path.name)
+    except OSError:
+        raise SessionError("unavailable", path.name) from None
+    return path
+
+
 def remove_coverage_dir(directory: Path, path: Path) -> None:
-    """Remove a ``vcov-<32 hex>`` directory directly below ``directory``.
+    """Remove a ``vcov-<32 hex>`` or ``jcov-<32 hex>`` directory below ``directory``.
 
     Entries go one by one (unlink/rmdir on lstat results, never through a
     link). Anything else — a foreign name, a link, a missing path — is left
     alone. Never raises.
     """
     try:
-        if path.parent != directory or not _VCOV.fullmatch(path.name):
+        if (path.parent != directory
+                or not (_VCOV.fullmatch(path.name)
+                        or _JCOV.fullmatch(path.name))):
             return
         if not stat.S_ISDIR(os.lstat(path).st_mode):
             return
@@ -741,7 +764,7 @@ def sweep_raw_reports(directory: Path) -> None:
             if ((_RAW.fullmatch(entry.name) or _TIMES.fullmatch(entry.name))
                     and entry.is_file(follow_symlinks=False)):
                 os.unlink(entry.path)
-            elif _VCOV.fullmatch(entry.name):
+            elif _VCOV.fullmatch(entry.name) or _JCOV.fullmatch(entry.name):
                 remove_coverage_dir(directory, Path(entry.path))
         except OSError:
             continue

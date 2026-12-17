@@ -201,7 +201,7 @@ def test_r1_not_pytest(case, monkeypatch, capsys):
     assert code == 2
     assert _next(lines) == (
         "fix-command", None,
-        "optimize supports pytest and vitest (this project runs command)")
+        "optimize supports pytest, vitest and jest (this project runs command)")
 
 
 def test_r2_monorepo_root_without_child_lists_children(case, monkeypatch, capsys):

@@ -113,7 +113,7 @@ class RunnerFacts:
     scope_index: Callable[[str], Any]      # cov.ScopeIndex | None
 
 
-SUPPORTED = (C.RunnerKind.PYTEST, C.RunnerKind.VITEST)
+SUPPORTED = (C.RunnerKind.PYTEST, C.RunnerKind.VITEST, C.RunnerKind.JEST)
 
 
 def facts_for(kind: object) -> RunnerFacts | None:
@@ -125,6 +125,14 @@ def facts_for(kind: object) -> RunnerFacts | None:
             module = importlib.import_module("ptest.optimize_facts_vitest")
         except ModuleNotFoundError as error:
             if error.name != "ptest.optimize_facts_vitest":
+                raise
+            return None
+        return module.FACTS
+    if kind is C.RunnerKind.JEST:
+        try:
+            module = importlib.import_module("ptest.optimize_facts_jest")
+        except ModuleNotFoundError as error:
+            if error.name != "ptest.optimize_facts_jest":
                 raise
             return None
         return module.FACTS

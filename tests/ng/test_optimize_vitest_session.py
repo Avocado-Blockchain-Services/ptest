@@ -161,10 +161,10 @@ def test_r20_1_other_runners_exit_2_with_kind(kind):
     assert outcome.exit_code == 2
     assert outcome.next.action is C.NextActionKind.FIX_COMMAND
     assert outcome.next.reason == (
-        f"optimize supports pytest and vitest (this project runs {kind})")
+        f"optimize supports pytest, vitest and jest (this project runs {kind})")
     assert outcome.lines == (
-        "ptest: optimize: optimize supports pytest "
-        f"and vitest (this project runs {kind})",)
+        "ptest: optimize: optimize supports pytest, "
+        f"vitest and jest (this project runs {kind})",)
 
 
 def test_r20_1_command_project_refusal_is_wired(case, monkeypatch, capsys):
@@ -175,30 +175,41 @@ def test_r20_1_command_project_refusal_is_wired(case, monkeypatch, capsys):
     code, lines = _call(monkeypatch, capsys, domain, root)
     assert code == 2
     assert _next(lines) == (
-        "fix-command · optimize supports pytest "
-        "and vitest (this project runs command)")
+        "fix-command · optimize supports pytest, "
+        "vitest and jest (this project runs command)")
 
 
 def test_r20_1_capability_table_pins_both_runners():
     """R20.1 / R2: the closed registry holds exactly the R2 values."""
     from ptest import optimize_facts as facts
-    from ptest import optimize_facts_pytest, optimize_facts_vitest
+    from ptest import optimize_facts_jest, optimize_facts_pytest, optimize_facts_vitest
     assert facts.facts_for(C.RunnerKind.PYTEST) is optimize_facts_pytest.FACTS
     assert facts.facts_for(C.RunnerKind.VITEST) is optimize_facts_vitest.FACTS
+    assert facts.facts_for(C.RunnerKind.JEST) is optimize_facts_jest.FACTS
     assert facts.facts_for(C.RunnerKind.GO) is None
     assert facts.facts_for(C.RunnerKind.CARGO) is None
     assert facts.facts_for(C.RunnerKind.COMMAND) is None
-    assert facts.SUPPORTED == (C.RunnerKind.PYTEST, C.RunnerKind.VITEST)
+    assert facts.SUPPORTED == (C.RunnerKind.PYTEST, C.RunnerKind.VITEST,
+                               C.RunnerKind.JEST)
     assert optimize_facts_pytest.FACTS.capabilities == facts.Capabilities(
         times=True, lines=True, archive=True, deps=True, test_rows=True,
         advice=True, scoped_reference=False)
     assert optimize_facts_vitest.FACTS.capabilities == facts.Capabilities(
         times=True, lines=True, archive=True, deps=False, test_rows=False,
         advice=False, scoped_reference=True)
+    assert optimize_facts_jest.FACTS.capabilities == facts.Capabilities(
+        times=True, lines=True, archive=True, deps=False, test_rows=False,
+        advice=False, scoped_reference=True)
     assert optimize_facts_pytest.FACTS.scope_caveat is False
     assert optimize_facts_vitest.FACTS.scope_caveat is True
+    assert optimize_facts_jest.FACTS.scope_caveat is True
     assert optimize_facts_pytest.FACTS.start_notes == ()
     assert len(optimize_facts_vitest.FACTS.start_notes) == 1
+    assert optimize_facts_jest.FACTS.start_notes == (
+        "add \"<rootDir>/tests_archive/\" to testPathIgnorePatterns in the "
+        "jest config before archiving (keeps bare ptest on changed tests)",
+        "if tsconfig or eslint cover the whole project, exclude tests_archive/ "
+        "there first (archived files keep broken relative imports)",)
 
 
 # --------------------------------------------------- R20.2: resume, mismatch

@@ -30,6 +30,7 @@ from . import history
 from . import optimize_coverage as cov
 from . import optimize_facts as F
 from . import optimize_ids as I
+from . import optimize_istanbul as istanbul
 from . import optimize_session as S
 from .adapters import vitest as vitest_adapter
 
@@ -620,87 +621,29 @@ def _read_times(domain: C.DomainPaths, checkout: C.CheckoutIdentity,
 # -------------------------------------------------------- R7: covered lines
 
 
+def _vitest_is_test(rel: str) -> bool:
+    """The vitest test-file rule over the project-relative path."""
+    return I.VITEST_RULES.is_test_file(rel.rsplit("/", 1)[-1])
+
+
 def _coverage_relative(key: object, root: str) -> str | None:
     """Project-relative path for a coverage key, or None to leave it out."""
-    if (not isinstance(key, str) or not key or "\\" in key or "\x00" in key
-            or len(key) > 4096):
-        return None
-    if key.startswith("/"):
-        if ".." in key.split("/"):
-            return None
-        if key == root or not key.startswith(root + "/"):
-            return None
-        rel = key[len(root) + 1:]
-    else:
-        if ".." in key.split("/"):
-            return None
-        rel = key
-    if not rel:
-        return None
-    first = rel.split("/", 1)[0]
-    if first in (archive.ARCHIVE_DIR, "node_modules"):
-        return None
-    if I.VITEST_RULES.is_test_file(rel.rsplit("/", 1)[-1]):
-        return None
-    return rel
+    return istanbul.relative_source(key, root, is_test=_vitest_is_test)
 
 
 def _merge_lines(numbers: list[int]) -> tuple[tuple[int, int], ...]:
-    out: list[tuple[int, int]] = []
-    for number in sorted(set(numbers)):
-        if out and out[-1][1] + 1 == number:
-            out[-1] = (out[-1][0], number)
-        else:
-            out.append((number, number))
-    return tuple(out)
+    return istanbul.merge_lines(numbers)
 
 
 def _reduce_lines(raw: bytes, root: Path, config: C.Config) -> cov.Lines:
     _ = config
+    # The raw bound stays on this module: existing tests move it, and the
+    # message below is the 0.11 text the istanbul reducer shares.
     if not isinstance(raw, (bytes, bytearray)):
         raise cov.CoverageDataError("coverage report is not bytes")
     if len(raw) > _COVERAGE_RAW_MAX_BYTES:
         raise cov.CoverageDataError("coverage report is larger than 64 MiB")
-    try:
-        doc = json.loads(bytes(raw).decode("utf-8"),
-                         parse_constant=_refuse_constant)
-    except (UnicodeError, ValueError, RecursionError, MemoryError):
-        raise cov.CoverageDataError("coverage report is not valid UTF-8 JSON") from None
-    if not isinstance(doc, dict):
-        raise cov.CoverageDataError("coverage report has no per-file object")
-    root_text = str(Path(root))
-    if (not root_text.startswith("/") or ".." in root_text.split("/")):
-        raise cov.CoverageDataError("project root is not an absolute path")
-    merged: dict[str, list[int]] = {}
-    for key, entry in doc.items():
-        rel = _coverage_relative(key, root_text)
-        if rel is None:
-            continue
-        if not isinstance(entry, dict):
-            raise cov.CoverageDataError("coverage file entry is malformed")
-        statement_map = entry.get("statementMap")
-        counts = entry.get("s")
-        if not isinstance(statement_map, dict) or not isinstance(counts, dict):
-            raise cov.CoverageDataError("coverage file entry is malformed")
-        for sid, count in counts.items():
-            if isinstance(count, bool) or not isinstance(count, int):
-                raise cov.CoverageDataError("coverage count is malformed")
-            if count <= 0:
-                continue
-            claim = statement_map.get(sid)
-            if not isinstance(claim, dict):
-                raise cov.CoverageDataError("coverage statement is malformed")
-            start = claim.get("start")
-            if not isinstance(start, dict):
-                raise cov.CoverageDataError("coverage statement is malformed")
-            line = start.get("line")
-            if (isinstance(line, bool) or not isinstance(line, int)
-                    or not 1 <= line <= cov.MAX_LINE):
-                raise cov.CoverageDataError("coverage line is out of bounds")
-            merged.setdefault(rel, []).append(line)
-    lines: cov.Lines = {path: _merge_lines(merged[path]) for path in sorted(merged)}
-    cov.encode_lines(lines, commit="0" * 40)
-    return lines
+    return istanbul.reduce_lines(raw, Path(root), is_test=_vitest_is_test)
 
 
 def _read_deps(_domain: C.DomainPaths,

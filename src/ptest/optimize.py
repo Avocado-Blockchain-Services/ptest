@@ -184,7 +184,17 @@ def no_session_abort() -> Outcome:
 
 _REFUSALS: dict[str, tuple[K, str]] = {
     "not-pytest": (K.FIX_COMMAND,
-                   "optimize supports pytest and vitest (this project runs <kind>)"),
+                   "optimize supports pytest, vitest and jest (this project runs <kind>)"),
+    "jest-version": (K.TELL_USER,
+                     "optimize: the installed jest version cannot be read"),
+    "jest-old": (K.TELL_USER, "optimize: jest 29 or later is needed"),
+    "jest-projects": (K.TELL_USER,
+                      "optimize: jest projects are not supported"),
+    "jest-reporters": (K.TELL_USER,
+                       "optimize: this jest config sets reporters, or cannot be read"),
+    "jest-runner-flags": (
+        K.TELL_USER,
+        "optimize: remove reporter/coverage/config/selection flags from runner args"),
     "vitest-version": (K.TELL_USER,
                        "optimize: the installed vitest version cannot be read"),
     "vitest-old": (K.TELL_USER, "optimize: vitest 3 or later is needed"),
@@ -225,7 +235,7 @@ def refuse(code: str, *, child: str | None = None, detail: str = "") -> Outcome:
     detail = render.terminal_text(detail)
     if code == "not-pytest":
         action, reason = (K.FIX_COMMAND,
-                          "optimize supports pytest and vitest "
+                          "optimize supports pytest, vitest and jest "
                           f"(this project runs {detail})")
         return Outcome(_lines(reason.removeprefix("optimize: ")),
                        _decision(action, None, reason), 2)

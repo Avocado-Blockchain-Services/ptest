@@ -36,7 +36,8 @@ V1_KEYS = frozenset({
 
 
 def test_supported_names_both_runners():
-    assert F.SUPPORTED == (C.RunnerKind.PYTEST, C.RunnerKind.VITEST)
+    assert F.SUPPORTED == (C.RunnerKind.PYTEST, C.RunnerKind.VITEST,
+                           C.RunnerKind.JEST)
 
 
 def test_pytest_entry_is_the_pytest_facts():
