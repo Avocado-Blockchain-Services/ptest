@@ -72,9 +72,23 @@ def _pytest_row_id_problem(test_id: str) -> str | None:
     return "row id is not a safe test id"
 
 
+_PARAM = re.compile(r"\[[^\s\x00-\x1f\x7f]{1,512}\]")
+
+
+def _pytest_left_slow_id_ok(text: str) -> bool:
+    """A function id, or one parametrized node id as the speed table prints it
+    (``a/test_x.py::test_y[p-1]``): the agent copies the id it was shown."""
+    if _pytest_valid_id(text):
+        return True
+    base = C.selection_function_id(text)
+    return (base != text and "::" in base and _pytest_valid_id(base)
+            and len(text) <= ID_MAX_CHARS
+            and _PARAM.fullmatch(text[len(base):]) is not None)
+
+
 def _pytest_split_left_slow(line: str) -> tuple[str, str] | None:
     found = _LEFT_SLOW_PYTEST.fullmatch(line.rstrip())
-    if found is None or not _pytest_valid_id(found.group(1)):
+    if found is None or not _pytest_left_slow_id_ok(found.group(1)):
         return None
     return found.group(1), found.group(2)
 

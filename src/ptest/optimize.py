@@ -185,6 +185,9 @@ def no_session_abort() -> Outcome:
 _REFUSALS: dict[str, tuple[K, str]] = {
     "not-pytest": (K.FIX_COMMAND,
                    "optimize supports pytest, vitest and jest (this project runs <kind>)"),
+    "jest-not-installed": (
+        K.TELL_USER,
+        "optimize: jest is not installed yet (any ptest run here installs it)"),
     "jest-version": (K.TELL_USER,
                      "optimize: the installed jest version cannot be read"),
     "jest-old": (K.TELL_USER, "optimize: jest 29 or later is needed"),
@@ -195,6 +198,9 @@ _REFUSALS: dict[str, tuple[K, str]] = {
     "jest-runner-flags": (
         K.TELL_USER,
         "optimize: remove reporter/coverage/config/selection flags from runner args"),
+    "vitest-not-installed": (
+        K.TELL_USER,
+        "optimize: vitest is not installed yet (any ptest run here installs it)"),
     "vitest-version": (K.TELL_USER,
                        "optimize: the installed vitest version cannot be read"),
     "vitest-old": (K.TELL_USER, "optimize: vitest 3 or later is needed"),
@@ -289,7 +295,8 @@ def before(*, child: str | None, dirty: bool, red_runs: int,
         return failed
     if red_runs >= 2:
         reason = "optimize: suite still red after one fix: stop and decide"
-        return Outcome(_lines("phase before", reason), _decision(K.TELL_USER, None, reason), 0)
+        return Outcome(_lines("phase before", reason.removeprefix("optimize: ")),
+                       _decision(K.TELL_USER, None, reason), 0)
     reason = "optimize: measure the suite before any change"
     return Outcome(_lines("phase before", rule, f"red runs so far: {red_runs}"),
                    _decision(K.RUN, _full(True), reason), 0)
@@ -327,6 +334,15 @@ def check_failed(*, child: str | None, phase: str, violations: Sequence[str]) ->
     body = [_line(f"--done {phase} refused")] + [_line(v) for v in violations[:_MAX_ROWS]]
     return Outcome(tuple(body), _decision(
         K.FIX_SETUP, f"ptest optimize{c} --done {phase}", reason), 2)
+
+
+@_safe
+def archive_damaged(*, child: str | None, problem: str) -> Outcome:
+    """Speed status when ARCHIVE.md does not parse: every left-slow mark is
+    unreadable, so the target table would wrongly show them all open."""
+    c = _c(child)
+    return Outcome(_lines(problem), _decision(
+        K.FIX_SETUP, f"ptest optimize{c}", "optimize: fix tests_archive/ARCHIVE.md"), 0)
 
 
 @_safe

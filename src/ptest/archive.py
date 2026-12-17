@@ -346,7 +346,8 @@ def is_left_slow(archive: Archive, test_id: str, *,
                  rules: IdRules | None = None) -> bool:
     resolved = _rules(rules)
     function_id = resolved.function_id(test_id)
-    return any(resolved.claims(item.test_id, function_id)
+    return any(item.test_id == test_id
+               or resolved.claims(item.test_id, function_id)
                for item in archive.left_slow)
 
 

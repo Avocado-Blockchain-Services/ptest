@@ -190,6 +190,7 @@ def test_j15_refusals_table_holds_the_new_text():
 
 
 @pytest.mark.parametrize("code, reason", [
+    ("jest-not-installed", "optimize: jest is not installed yet (any ptest run here installs it)"),
     ("jest-version", "optimize: the installed jest version cannot be read"),
     ("jest-old", "optimize: jest 29 or later is needed"),
     ("jest-projects", "optimize: jest projects are not supported"),
@@ -212,8 +213,10 @@ def _refusal(root: Path, config: C.Config | None = None) -> str | None:
 
 
 def test_start_refusal_unreadable_jest_version(tmp_path):
-    """J17 row 1: no manifest, a directory manifest, or a bad version refuses."""
-    assert _refusal(tmp_path) == "jest-version"
+    """J17 row 1: a directory manifest or a bad version refuses. With no
+    node_modules/jest at all (a fresh worktree; the 0.11 vitest smoke found
+    the same case) the refusal says jest is not installed yet."""
+    assert _refusal(tmp_path) == "jest-not-installed"
     (tmp_path / "node_modules" / "jest").mkdir(parents=True)
     assert _refusal(tmp_path) == "jest-version"
     _install_jest(tmp_path, "not-a-version")

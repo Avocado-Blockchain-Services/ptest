@@ -650,6 +650,34 @@ def test_left_slow_target_is_closed(env, baseline):
     assert _next(lines)[0] == "run"
 
 
+def test_left_slow_parametrized_id_closes_that_target(env, baseline):
+    """R20.19 smoke: a parametrized id copied from the speed table into
+    ## Left slow parses and closes the target."""
+    domain, root, call = env
+    _in_speed(env, baseline)
+    (root / "tests_archive").mkdir()
+    (root / "tests_archive/ARCHIVE.md").write_text(
+        "# x\n\n| id | cluster | time | reason | covering test |\n|---|---|---|---|---|\n\n"
+        "## Left slow\n\n- tests/test_a.py::test_slow[p-1] left-slow: not faster\n")
+    _, lines = call()
+    assert not any("ARCHIVE.md:" in line for line in lines)
+
+
+def test_damaged_archive_in_speed_is_said_not_hidden(env, baseline):
+    """R20.19 smoke: an ARCHIVE.md that does not parse is named in the speed
+    status (it used to show every target open and next: continue)."""
+    domain, root, call = env
+    _in_speed(env, baseline)
+    (root / "tests_archive").mkdir()
+    (root / "tests_archive/ARCHIVE.md").write_text(
+        "# x\n\n| id | cluster | time | reason | covering test |\n|---|---|---|---|---|\n\n"
+        "## Left slow\n\n- not an id at all left-slow: x\n")
+    _, lines = call()
+    assert any("ARCHIVE.md: line" in line for line in lines)
+    assert _next(lines) == ("fix-setup", "ptest optimize",
+                            "optimize: fix tests_archive/ARCHIVE.md")
+
+
 def test_done_speed_nothing_changed_f2(env, baseline):
     """O9.1 / F2: no commit since the before commit finishes at once."""
     domain, root, call = env

@@ -99,8 +99,10 @@ def test_vitest_has_no_deps_and_no_scope_index():
 
 
 def test_start_refusal_unreadable_vitest_version(tmp_path):
-    """R5 row 1: no manifest, a directory manifest, or a bad version refuses."""
-    assert FACTS.start_refusal(_config(), tmp_path) == "vitest-version"
+    """R5 row 1: a directory manifest or a bad version refuses. With no
+    node_modules/vitest at all (a fresh worktree, R20.18 smoke) the refusal
+    says vitest is not installed yet, since any ptest run sets it up."""
+    assert FACTS.start_refusal(_config(), tmp_path) == "vitest-not-installed"
     (tmp_path / "node_modules" / "vitest").mkdir(parents=True)
     assert FACTS.start_refusal(_config(), tmp_path) == "vitest-version"
     _install(tmp_path, "vitest", "not-a-version")

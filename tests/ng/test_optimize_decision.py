@@ -260,3 +260,11 @@ def test_module_imports_nothing_from_the_other_optimize_tasks():
     flat = " ".join(str(x) for x in names)
     for banned in ("archive", "optimize_coverage", "optimize_worklist", "optimize_session"):
         assert banned not in flat
+
+
+def test_red_before_status_line_has_one_prefix():
+    """R20.18 smoke nit: the stop line printed 'optimize: optimize: …'."""
+    outcome = O.before(child=None, dirty=False, red_runs=2, problem=None)
+    assert not any("optimize: optimize:" in line for line in outcome.lines)
+    assert any(line.endswith("suite still red after one fix: stop and decide")
+               for line in outcome.lines)

@@ -110,6 +110,8 @@ def _start_refusal(config: C.Config, root: Path) -> str | None:
     except Exception:
         major = None
     if major is None:
+        if not os.path.lexists(Path(root) / "node_modules" / "jest"):
+            return "jest-not-installed"
         return "jest-version"
     if major < 29:
         return "jest-old"

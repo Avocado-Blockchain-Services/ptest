@@ -735,23 +735,37 @@ def remove_coverage_dir(directory: Path, path: Path) -> None:
             return
         if not stat.S_ISDIR(os.lstat(path).st_mode):
             return
-        with os.scandir(path) as handle:
-            entries = list(handle)
-        for entry in entries:
-            try:
-                mode = entry.stat(follow_symlinks=False).st_mode
-            except OSError:
-                continue
-            try:
-                if stat.S_ISDIR(mode):
-                    os.rmdir(entry.path)
-                else:
-                    os.unlink(entry.path)
-            except OSError:
-                continue
+        _empty_tree(path, depth=_VCOV_MAX_DEPTH)
         os.rmdir(path)
     except (OSError, ValueError):
         return
+
+
+#: Vitest leaves ``<vcov>/.tmp/coverage-*.json`` behind when a run is killed;
+#: a few levels cover every layout a provider writes.
+_VCOV_MAX_DEPTH = 4
+
+
+def _empty_tree(path: Path, *, depth: int) -> None:
+    """Unlink files and links, and empty then remove real subdirectories, up
+    to ``depth`` levels below ``path``. A link is removed as a link, never
+    followed."""
+    with os.scandir(path) as handle:
+        entries = list(handle)
+    for entry in entries:
+        try:
+            mode = entry.stat(follow_symlinks=False).st_mode
+        except OSError:
+            continue
+        try:
+            if stat.S_ISDIR(mode):
+                if depth > 1:
+                    _empty_tree(Path(entry.path), depth=depth - 1)
+                os.rmdir(entry.path)
+            else:
+                os.unlink(entry.path)
+        except OSError:
+            continue
 
 
 def sweep_raw_reports(directory: Path) -> None:
