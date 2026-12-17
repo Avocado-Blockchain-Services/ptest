@@ -109,8 +109,8 @@ commit, or rejects a row by `git mv` of that test back. Do not delete the archiv
 
 ## jest
 
-As vitest: rows are whole files, moved with their `__snapshots__/…snap`. First add
-`"<rootDir>/tests_archive/"` to `testPathIgnorePatterns` in the jest config. Reasons: `duplicate-of <file>`
+As vitest: rows are whole files, moved with their `__snapshots__/…snap`. The user's `--start` needs
+`"<rootDir>/tests_archive/"` in `testPathIgnorePatterns` in the jest config. Reasons: `duplicate-of <file>`
 or `tests-removed-code`. Run a target's file through ptest **before** editing it (the reference), then
 after. A test's time includes its `beforeEach`/`afterEach`. Speed-ups: fake timers
 (`jest.useFakeTimers`) instead of real waits; build read-only setup once in `beforeAll`;

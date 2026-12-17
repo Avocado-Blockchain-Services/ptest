@@ -206,8 +206,6 @@ def test_r20_1_capability_table_pins_both_runners():
     assert optimize_facts_pytest.FACTS.start_notes == ()
     assert len(optimize_facts_vitest.FACTS.start_notes) == 1
     assert optimize_facts_jest.FACTS.start_notes == (
-        "add \"<rootDir>/tests_archive/\" to testPathIgnorePatterns in the "
-        "jest config before archiving (keeps bare ptest on changed tests)",
         "if tsconfig or eslint cover the whole project, exclude tests_archive/ "
         "there first (archived files keep broken relative imports)",)
 

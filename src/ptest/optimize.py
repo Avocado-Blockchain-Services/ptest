@@ -188,6 +188,9 @@ _REFUSALS: dict[str, tuple[K, str]] = {
     "jest-not-installed": (
         K.TELL_USER,
         "optimize: jest is not installed yet (any ptest run here installs it)"),
+    "jest-archive-not-ignored": (
+        K.TELL_USER,
+        "optimize: add <rootDir>/tests_archive/ to jest testPathIgnorePatterns first"),
     "jest-version": (K.TELL_USER,
                      "optimize: the installed jest version cannot be read"),
     "jest-old": (K.TELL_USER, "optimize: jest 29 or later is needed"),

@@ -14,7 +14,12 @@
   project rows are whole test files (snapshots move the same way). ptest
   ships one CommonJS reporter (`resources/jest/*.cjs` package data): a jest
   session copies it into its session directory, and it only writes that
-  run's timing report.
+  run's timing report. A jest `--start` needs `<rootDir>/tests_archive/`
+  in `testPathIgnorePatterns` first; a fresh checkout without
+  `node_modules` hears that jest (or vitest) is not installed yet.
+- A runner exit for the cancelling signal (vitest exits 130 on Ctrl-C) is
+  recorded as cancelled, not failed. Parametrized ids in `## Left slow`
+  parse, and a damaged `ARCHIVE.md` is said in speed status.
 - The agent guide names jest in the never-invoke rule
   (`docs/ptest-agent.md` stays 58 lines), and the optimize recipe gains a
   short `## jest` section.

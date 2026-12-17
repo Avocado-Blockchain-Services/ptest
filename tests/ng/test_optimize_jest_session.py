@@ -136,6 +136,10 @@ def _project(case, domain, fake_exec, *, tests=None, sources=None,
         support.write_file(root / rel, "test('adds', () => {});\n")
     for rel in ("src/a.js", *extra_src):
         support.write_file(root / rel, "function f() {\n  return 1\n}\n")
+    # --start needs the archive ignored in the jest config (with-jest smoke).
+    support.write_file(root / "jest.config.js",
+                       'module.exports = {testPathIgnorePatterns: '
+                       '["/node_modules/", "<rootDir>/tests_archive/"]};\n')
     support.write_file(root / ".gitignore",
                        "node_modules/\nnode-record.json\nnode-exit\nnode\n"
                        "order.log\nptest-result-*.json\n")
@@ -270,13 +274,14 @@ def test_start_refuses_runner_flags(case, monkeypatch, capsys, fake_exec):
 @pytest.mark.parametrize("version", JEST_VERSIONS)
 def test_start_sends_before_with_notes_and_jest_yardstick(
         case, monkeypatch, capsys, fake_exec, version):
-    """J17: jest 29 and 30 start; the two J16 notes print; yardstick pins jest."""
+    """J17: jest 29 and 30 start; the tsconfig note prints; yardstick pins jest
+    and the jest config (whose archive ignore --start now requires)."""
     domain = case.domain()
     root = _project(case, domain, fake_exec, version=version)
     code, lines = _call(monkeypatch, capsys, domain, root, "--start")
     assert code == 0, lines
     text = "\n".join(lines)
-    assert "add \"<rootDir>/tests_archive/\" to testPathIgnorePatterns" in text
+    assert "testPathIgnorePatterns" not in text
     assert "exclude tests_archive/ there first" in text
     assert _next(lines) == ("run ptest --full --cov --again · "
                             "optimize: measure the suite before any change")
@@ -284,7 +289,24 @@ def test_start_sends_before_with_notes_and_jest_yardstick(
     assert session.phase == "before"
     assert session.runner == "jest"
     assert "jest" in session.yardstick
+    assert "jest.config.js" in session.yardstick
     assert len(session.yardstick) <= 28
+
+
+def test_start_refuses_until_the_jest_config_ignores_the_archive(
+        case, monkeypatch, capsys, fake_exec):
+    """with-jest smoke (0.12): adding the ignore after --start changed the
+    yardstick's jest config bytes, so the session ended not comparable.
+    --start refuses until the ignore is in place, and creates no session."""
+    domain = case.domain()
+    root = _project(case, domain, fake_exec)
+    (root / "jest.config.js").write_text("module.exports = {};\n")
+    code, lines = _call(monkeypatch, capsys, domain, root, "--start")
+    assert code == 2
+    assert _next(lines) == (
+        "tell-user · optimize: add <rootDir>/tests_archive/ to jest "
+        "testPathIgnorePatterns first")
+    assert not (_dir(domain, root) / "session.json").exists()
 
 
 # ------------------------------------------------- J16: tokens follow the session

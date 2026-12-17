@@ -68,6 +68,17 @@ def _good_project(root: Path, version: str = "30.5.2") -> None:
     _install_jest(root, version)
 
 
+_IGNORING_CONFIG = (
+    'module.exports = {testPathIgnorePatterns: '
+    '["/node_modules/", "<rootDir>/tests_archive/"]};\n')
+
+
+def _startable_project(root: Path, version: str = "30.5.2") -> None:
+    """A project --start accepts: jest installed and the archive ignored."""
+    _good_project(root, version)
+    (root / "jest.config.js").write_text(_IGNORING_CONFIG)
+
+
 def _session_dir(root: Path, name="s") -> Path:
     session_dir = root / name
     session_dir.mkdir(parents=True, exist_ok=True)
@@ -150,8 +161,6 @@ def test_jest_capabilities_match_the_j15_column():
         test_rows=False, advice=False, scoped_reference=True)
     assert J.FACTS.scope_caveat is True
     assert J.FACTS.start_notes == (
-        "add \"<rootDir>/tests_archive/\" to testPathIgnorePatterns in the "
-        "jest config before archiving (keeps bare ptest on changed tests)",
         "if tsconfig or eslint cover the whole project, exclude tests_archive/ "
         "there first (archived files keep broken relative imports)",)
 
@@ -191,6 +200,8 @@ def test_j15_refusals_table_holds_the_new_text():
 
 @pytest.mark.parametrize("code, reason", [
     ("jest-not-installed", "optimize: jest is not installed yet (any ptest run here installs it)"),
+    ("jest-archive-not-ignored",
+     "optimize: add <rootDir>/tests_archive/ to jest testPathIgnorePatterns first"),
     ("jest-version", "optimize: the installed jest version cannot be read"),
     ("jest-old", "optimize: jest 29 or later is needed"),
     ("jest-projects", "optimize: jest projects are not supported"),
@@ -296,23 +307,38 @@ def test_start_refusal_runner_flags(tmp_path, flag, field):
 
 def test_start_refusal_ignores_coverage_args(tmp_path):
     """J17: coverage_args legitimately holds --coverage; never refused."""
-    _good_project(tmp_path)
+    _startable_project(tmp_path)
     config = _config(coverage_args=("--coverage",))
     assert _refusal(tmp_path, config) is None
 
 
 def test_start_refusal_dot_test_roots_start(tmp_path):
     """J17.2: test_roots = ['.'] is never refused."""
-    _good_project(tmp_path)
+    _startable_project(tmp_path)
     config = _config(test_roots=(".",))
     assert _refusal(tmp_path, config) is None
 
 
 def test_start_refusal_clean_project_starts(tmp_path):
+    _startable_project(tmp_path)
+    assert _refusal(tmp_path) is None
+    _startable_project(tmp_path, version="29.7.0")
+    assert _refusal(tmp_path) is None
+
+
+@pytest.mark.parametrize("config_text", [
+    None,                                            # no config source at all
+    "module.exports = {};\n",                        # a config that ignores nothing
+    'module.exports = {testPathIgnorePatterns: ["/node_modules/"]};\n',
+])
+def test_start_refusal_archive_not_ignored(tmp_path, config_text):
+    """Smoke finding (with-jest, 0.12): the yardstick holds the jest config
+    bytes from --start, so adding the archive ignore after --start made the
+    session not comparable. --start now needs the ignore already in place."""
     _good_project(tmp_path)
-    assert _refusal(tmp_path) is None
-    _good_project(tmp_path, version="29.7.0")
-    assert _refusal(tmp_path) is None
+    if config_text is not None:
+        (tmp_path / "jest.config.js").write_text(config_text)
+    assert _refusal(tmp_path) == "jest-archive-not-ignored"
 
 
 # --------------------------------------------------------------- J16 controls

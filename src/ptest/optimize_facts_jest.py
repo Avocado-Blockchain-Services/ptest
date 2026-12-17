@@ -44,8 +44,6 @@ from .optimize_facts_vitest import (
 )
 
 _START_NOTES = (
-    "add \"<rootDir>/tests_archive/\" to testPathIgnorePatterns in the "
-    "jest config before archiving (keeps bare ptest on changed tests)",
     "if tsconfig or eslint cover the whole project, exclude tests_archive/ "
     "there first (archived files keep broken relative imports)",
 )
@@ -133,6 +131,10 @@ def _start_refusal(config: C.Config, root: Path) -> str | None:
     if _runner_flag_tokens(getattr(runner, "args", ())) or _runner_flag_tokens(
             getattr(runner, "full_args", ())):
         return "jest-runner-flags"
+    # The yardstick holds the jest config bytes from --start, so the archive
+    # ignore must be in place before it (keeps bare ptest on changed tests).
+    if not jest_adapter.config_ignores_archive(Path(root)):
+        return "jest-archive-not-ignored"
     return None
 
 
