@@ -107,6 +107,16 @@ At the end ptest says to review `tests_archive/ARCHIVE.md`. Give the user the ro
 `## Left slow` items and the before and after times. The user approves by deleting `tests_archive/` in one
 commit, or rejects a row by `git mv` of that test back. Do not delete the archive yourself.
 
+## jest
+
+As vitest: rows are whole files, moved with their `__snapshots__/…snap`. First add
+`"<rootDir>/tests_archive/"` to `testPathIgnorePatterns` in the jest config. Reasons: `duplicate-of <file>`
+or `tests-removed-code`. Run a target's file through ptest **before** editing it (the reference), then
+after. A test's time includes its `beforeEach`/`afterEach`. Speed-ups: fake timers
+(`jest.useFakeTimers`) instead of real waits; build read-only setup once in `beforeAll`;
+`/** @jest-environment node */` in a file that needs no DOM; `jest.mock` a heavy module the test does
+not exercise; render the smallest tree. Edit test files only. Never raise a timeout to pass.
+
 ## vitest
 
 Rows are whole files: `git mv src/a/x.test.tsx tests_archive/src/a/x.test.tsx`, and move

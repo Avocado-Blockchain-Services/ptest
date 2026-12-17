@@ -296,6 +296,7 @@ load. The agent guide tells coding agents never to add them on their own.
    declared `full_triggers` run the whole project's suite, as does a change
    that reaches more than 70% of the test files (`full_ratio`; `full_ratio` and `MAX_SELECTED` apply only to the static engine).
 5. **Vitest** projects delegate to `vitest run --changed <base>`.
+6. **Jest** projects delegate to `jest --changedSince <base>`.
 
 Untouched projects in a monorepo print `<project> · no changes` and run
 nothing.

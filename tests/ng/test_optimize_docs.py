@@ -47,16 +47,38 @@ def test_previous_guide_fixture_hash_is_in_the_previous_set():
     assert agent_rules._guide_kind(old.decode("utf-8"), agent_rules._guide()) == "previous"
 
 
+JEST_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "previous-guides" / "fa5483c-ptest-agent.md"
+
+# J14.1: the 0.12.0 jest word, exact bytes (line 4 of the 58-line guide).
+JEST_LINE = ("holding the root `.ptest.toml`). Never invoke pytest, vitest, jest, `npm test`,")
+JEST_PREVIOUS_LINE = ("holding the root `.ptest.toml`). Never invoke pytest, vitest, `npm test`,")
+
+
 def test_guide_grew_by_exactly_the_one_line():
+    # The c85be09 oracle stays; since 0.12.0 the delta is the 0.10 line plus
+    # the J14.1 line-4 jest word (file order: line 4 first).
     old = FIXTURE.read_text(encoding="utf-8").splitlines()
     new = GUIDE.read_text(encoding="utf-8").splitlines()
     delta = [line for line in difflib.ndiff(old, new) if line[:2] in ("+ ", "- ")]
-    assert delta == ["+ " + GUIDE_LINE]
+    assert delta == ["- " + JEST_PREVIOUS_LINE, "+ " + JEST_LINE, "+ " + GUIDE_LINE]
     assert len(new) <= 60
     # the line sits between the doctor line and the untracked-config line
     at = new.index(GUIDE_LINE)
     assert new[at - 1].startswith("`ptest doctor` asks consent")
     assert new[at + 1].startswith("Untracked config")
+
+
+def test_guide_grew_by_exactly_the_jest_word():
+    # Oracle: J14.1 — the 0.11 guide (fa5483c, sha 9d18282f…) gains the jest
+    # word on line 4 and nothing else; the packaged copy stays identical.
+    old = JEST_FIXTURE.read_bytes()
+    assert hashlib.sha256(old).hexdigest() in agent_rules._PREVIOUS_GUIDE_SHA256S
+    old_lines = old.decode("utf-8").splitlines()
+    new = GUIDE.read_text(encoding="utf-8").splitlines()
+    assert len(new) == 58 == len(old_lines)
+    delta = [line for line in difflib.ndiff(old_lines, new) if line[:2] in ("+ ", "- ")]
+    assert delta == ["- " + JEST_PREVIOUS_LINE, "+ " + JEST_LINE]
+    assert JEST_LINE in PACKAGED_GUIDE.read_text(encoding="utf-8").splitlines()
 
 
 def test_packaged_guide_is_byte_identical_to_the_repo_guide():
@@ -81,7 +103,7 @@ def test_recipe_holds_the_loop_the_template_and_the_rules():
     outside = text.replace("```markdown\n" + TEMPLATE + "```", "")  # the template holds its own heading
     headings = [line for line in outside.splitlines() if line.startswith("## ")]
     assert headings == ["## The loop", "## Prune", "## Speed up", "## ARCHIVE.md template",
-                        "## Restore", "## Review", "## vitest"]
+                        "## Restore", "## Review", "## jest", "## vitest"]
     assert "```markdown\n" + TEMPLATE + "```" in text
     for needle in ("duplicate-of", "covers-nothing-unique", "tests-removed-code", "left-slow:",
                    "git mv", "one attempt", "when unsure, keep the test", "--done prune",
@@ -142,6 +164,32 @@ def test_recipe_vitest_section_is_short_and_complete():
         assert needle in section, needle
 
 
+def test_recipe_jest_section_is_short_and_complete():
+    # Oracle: J21.5: one jest section immediately before vitest, at most
+    # 20 lines, with the J21.5 text; vitest stays the last section.
+    text = RECIPE.read_text(encoding="utf-8")
+    jest = text.split("\n## jest\n", 1)[1].split("\n## vitest\n", 1)[0]
+    assert len(jest.strip().splitlines()) <= 20
+    for needle in ("As vitest: rows are whole files",
+                   "__snapshots__",
+                   "<rootDir>/tests_archive/",
+                   "testPathIgnorePatterns",
+                   "duplicate-of <file>",
+                   "tests-removed-code",
+                   "before",
+                   "reference",
+                   "beforeEach",
+                   "fake timers",
+                   "jest.useFakeTimers",
+                   "beforeAll",
+                   "jest-environment node",
+                   "jest.mock",
+                   "render the smallest tree",
+                   "Edit test files only",
+                   "Never raise a timeout"):
+        assert needle in jest, needle
+
+
 def test_recipe_does_not_tell_the_agent_to_start_a_session():
     text = RECIPE.read_text(encoding="utf-8")
     # Every mention of --start is framed as the user's decision.
@@ -164,7 +212,7 @@ def test_help_optimize_names_supported_runners(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     assert main(("help", "optimize")) == 0
     out = capsys.readouterr().out
-    assert "runners: pytest and vitest (vitest: whole test files only)" in out
+    assert "runners: pytest, vitest and jest (vitest and jest: whole test files only)" in out
     assert capsys.readouterr().err == ""
 
 

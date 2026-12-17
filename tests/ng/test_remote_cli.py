@@ -474,10 +474,11 @@ def test_a_real_full_after_a_simulated_pass_still_executes(case, monkeypatch, ca
 def test_agent_guidance_is_byte_identical():
     # Oracle: the 0.9.0 remote spec's "guidance unchanged" contract (M4, acceptance 12).
     # O13.1 of the 0.10.0 optimize spec changes the guide deliberately by one line
-    # (the slow-tests advice); this pin keeps guarding against any other edit.
+    # (the slow-tests advice); J14.1 of the 0.12.0 jest spec changes line 4
+    # (the jest word); this pin keeps guarding against any other edit.
     path = Path(__file__).resolve().parents[2] / "docs" / "ptest-agent.md"
     assert hashlib.sha256(path.read_bytes()).hexdigest() == (
-        "9d18282f56322d16c4ac8f9afff55ed5849b5c2e73fdf28836b01ab5bf7c5f0b")
+        "1377775500da65664b6c775d64cb7d0c3e000fc02d096b5a7de73b99ef11273c")
 
 
 # ---- monorepo (base 6; amendment M7) -----------------------------------------

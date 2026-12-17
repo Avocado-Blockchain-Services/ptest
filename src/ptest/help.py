@@ -10,7 +10,7 @@ from __future__ import annotations
 _OVERVIEW = """ptest: local-first test coordinator. No cloud account, model API, or remote service required.
 
 Getting started:
-  ptest init [--runner pytest|vitest|go|cargo] [--agents codex,claude] [--dry-run]
+  ptest init [--runner pytest|vitest|jest|go|cargo] [--agents codex,claude] [--dry-run]
   ptest help agents               # self-contained agent workflow
 
 Running tests from the repository root:
@@ -60,7 +60,7 @@ Examples:
 _INIT = """ptest init: create .ptest.toml after bounded validation. Writes config (and guidance unless --dry-run).
 
 Syntax:
-  ptest init [--runner pytest|vitest|go|cargo]
+  ptest init [--runner pytest|vitest|jest|go|cargo]
              [--child NAME --runner KIND]...
              [--agents none|all|claude,codex,opencode,gemini]
              [--test-policy | --no-test-policy]
@@ -362,8 +362,10 @@ Run output (stderr; runner stdout/stderr stay untouched):
   A failure or refusal names ptest -v once per run; a clean pass never
   does. -v adds detail lines (admission and grant, queue position, setup
   state and command, the runner command, per-phase timings, the scope
-  decision) and also forwards -v to pytest/vitest. -q suppresses ptest's
-  own status lines; errors, refusals and the final next: line still
+  decision) and also forwards -v to pytest/vitest and --verbose to jest.
+  jest: a run that hangs after its summary has open handles; find them
+  with --detectOpenHandles. -q suppresses ptest's own status lines; errors,
+  refusals and the final next: line still
   print. Every run command ends with exactly one final `ptest: next:`
   line (action, optional command, reason; the action is continue,
   fix-failures, fix-setup, fix-command, rerun-once, report, run or
@@ -408,8 +410,8 @@ _AGENTS = """Agent workflow (normal test execution needs no model APIs or extra 
    --full skips already-verified inputs, also when another checkout of the
    project passed this exact tree (--again forces them); a duplicate full
    run joins the running one. Merge the green tip by fast-forward and never
-   rerun for the merge; rerun only after a change. Never invoke pytest, vitest, or
-   npm test directly; never cd into a child to run tests. The installed
+   rerun for the merge; rerun only after a change. Never invoke pytest, vitest,
+   jest, or npm test directly; never cd into a child to run tests. The installed
    docs/ptest-agent.md says what each action of the final
    `ptest: next:` line means; follow that line.
    Workers come from the project; never add --workers, --timeout or
@@ -508,7 +510,7 @@ lines. Archived tests are invisible to ptest and never run. ptest never edits
 or deletes a test; a person reviews the archive at the end. The agent follows
 each `ptest: next:` line and never runs --start itself. In a monorepo name the
 child first. `ptest guide optimize` prints the recipe for the agent.
-runners: pytest and vitest (vitest: whole test files only)"""
+runners: pytest, vitest and jest (vitest and jest: whole test files only)"""
 
 _EXCLUSIVE = """ptest exclusive: run one command while it holds the whole machine.
 

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.12.0
+
+- New runner kind `jest` (`--runner ...|jest|...`, `ptest init` autodetect).
+  Bare `ptest` maps changed files to jest's scoped patterns and delegates
+  selection to `jest --changedSince <base>`; `ptest -v` forwards `--verbose`.
+  Grants cap jest with `--maxWorkers=min(grant, limit)`, and `--cov` works
+  for jest when `[runner] coverage_args` is set. Without a
+  `testPathIgnorePatterns` entry for `tests_archive/`, bare `ptest` runs
+  every test instead of `--changedSince`.
+- `ptest optimize` supports jest as well as pytest and vitest
+  (`ptest help optimize` says `runners: pytest, vitest and jest`). On a jest
+  project rows are whole test files (snapshots move the same way). ptest
+  ships one CommonJS reporter (`resources/jest/*.cjs` package data): a jest
+  session copies it into its session directory, and it only writes that
+  run's timing report.
+- The agent guide names jest in the never-invoke rule
+  (`docs/ptest-agent.md` stays 58 lines), and the optimize recipe gains a
+  short `## jest` section.
+
 ## 0.11.0
 
 - `ptest optimize` supports vitest as well as pytest (`ptest help optimize`

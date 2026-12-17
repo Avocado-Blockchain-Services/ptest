@@ -616,7 +616,7 @@ def test_generated_skill_names_the_loop_without_duplicated_guidance(tmp_path):
         assert "baseline" not in text.lower()
         assert "coverage" not in text.lower()
         # The three never-rules.
-        assert "Never invoke pytest, vitest, or npm test directly" in text
+        assert "Never invoke pytest, vitest, jest, or npm test directly" in text
         assert "Never cd into a child" in text
         assert "Never rerun the same `ptest --full` without a change" in text
         assert "docs/ptest-agent.md" in text
@@ -641,7 +641,7 @@ def test_skill_description_fires_on_test_and_code_intents(tmp_path):
         description = next(line for line in head.splitlines()
                            if line.startswith("description:")).lower()
         for token in ("run", "add", "change", "verif", "test",
-                      "code", "pytest", "vitest", "npm test"):
+                      "code", "pytest", "vitest", "jest", "npm test"):
             assert token in description, (relative, token)
 
 
@@ -1567,3 +1567,131 @@ def test_guides_state_coverage_only_before_pushing_to_origin():
     flat = " ".join(resource.split())
     assert "before pushing to origin" in flat
     assert "run one `ptest --full --cov` final gate" not in flat
+
+
+_PRE_JEST_BUILDER_SHA256S = {
+    # Rendered from the committed T6-base bytes (HEAD:src/ptest/agent_rules.py)
+    # before the 0.12.0 jest word: every `_pre_*_provider_text` builder must
+    # keep rendering these exact bytes (they read `_PRE_JEST_PROVIDER_DESCRIPTIONS`
+    # now, never the updated `_PROVIDER_DESCRIPTIONS`), so unedited 0.x-0.11
+    # skills still classify as previous managed content and upgrade in place.
+    "pre_graph": {
+        "claude": "a2651b8926b49d56e8ca37f57eb9fa53a0d278e0b639b1c0949cc0226b34dc0d",
+        "codex": "2d5bce384e2a9f5647d887de04cdc130259cadc3f37de3ac973e3eef8174205b",
+        "opencode": "a8befb51d063eefd28c406adb66286644182128e74478cd703b18dfc9e38f07f",
+        "gemini": "bbfb976125eb6fffeeab8aeb2cd5fa415af9189cef99ce64e110972363c8a59c",
+    },
+    "pre_green": {
+        "claude": "da39c49633e9c2b35ac83631607c28d17761cd149305451e7a21020cc840902f",
+        "codex": "4713b99490ff90af5cb6526688d6443c92bc70d770a8d3cc214cfb82f81c85cd",
+        "opencode": "8887424a6274f08fdd8bc32bde62974cca6348acfd4aabb758e6526446a3ef0d",
+        "gemini": "19442713d16472d74d035c48b684afae3b8f9d94d44d452891111928b0e17852",
+    },
+    "pre_loop_hint": {
+        "claude": "d386a26d27eadc274658f8486de94f4b2fdca5b692cfb7f7ede7b23228a43dca",
+        "codex": "571fa29258088d137ec40580b2c8189fbf4bc29cc08f3091f2b3678e8d9b5455",
+        "opencode": "5d1fc72e20114ab0ac7cad452e044f928bb61e75a4532e631389d0d4572beda4",
+        "gemini": "bddf7c084347840077e926953055732998033ecf12f1a6d09d8cf6d030c6cb0e",
+    },
+    "pre_five_command": {
+        "claude": "545a040b6abe03869a62186cbda042adb5adc2bf7eff11e42d83cd9ab1157d47",
+        "codex": "8166cfe15775bbda3a2a8afbfe7821a6e41ef91933827f49eee7a782e72a45f3",
+        "opencode": "5317bf96bd55200de2a2964e23a4cb7a52f61517d74bf5595eccb55580b01248",
+        "gemini": "11db6cb229793ef34ad3b155c9597f503068c52a72a0cb915e1dd8fcbff2af16",
+    },
+    "pre_coverage": {
+        "claude": "356a3860315a0daad123945b34f230f42fafb65470e59f7cb89664d35f551ecc",
+        "codex": "5148ad5b73e5ee889da232c3e30939da9d67d7e26592af5474f669db68e5540b",
+        "opencode": "eefa05d27a195b20c8b0a5bad0f2316b3452aa73ba1df1b58ef77f48a6f1d440",
+        "gemini": "3ac4b00b7039147833f4fa6de7d9e8ee6a8f4ae43fa91e5d819f14aa5fdd0102",
+    },
+    "pre_one_gate": {
+        "claude": "3c953c3bac1a1e832078ab02bc4261545f9cf01b0311a73ccf7afab231016cdb",
+        "codex": "bfac69a705feadbf2117a67d3c3336783f305276332cab2d82987bd43d091c08",
+        "opencode": "1ccdec348a893d078f6221bc00f3754f31c69566b83b3eb5e6f1b20554f89e81",
+        "gemini": "9b4b8c3aff8312a7e42d680b852f51f6ba211f6d2cb0eb37434306ce7d51a461",
+    },
+    "pre_quiet_tree": {
+        "claude": "5021e25152678710f28d6d5924a0c6851ffcc51392b64ab1c8f6b9312578c55d",
+        "codex": "b45ef65a6cfa3777fd2d6ce24c7426ecf0a3e5bfb4849225881ba6e2f8c13f12",
+        "opencode": "b87fa1aa1b1f93a4bdef93d94096a2cbeeb4fb9b14162576a5df95a8219cfb7e",
+        "gemini": "acd8ed2056f5d015db7c92a67992457997f17785d3539e165f4f5b1ff53e4623",
+    },
+    "pre_push_coverage": {
+        "claude": "6296f1dd5762b5133891d5dabd47714c475a7d914fa10a86fdda881f8e72c9b2",
+        "codex": "619d69f1b209d65df73c39a9a11f2c1253c942e50daa984f706f669198522125",
+        "opencode": "f988d3c888997b8b3ea1cbbd80b45d765e6a9dc8640ef34efc0dd185d3a5e85c",
+        "gemini": "0add768abb8b34a3eaa24525fe620f6503b604b73725649cf53fd5c8d420792b",
+    },
+    "pre_same_gate": {
+        "claude": "47fcec2b3e36603158669a0c5fe700f722f842d65d69abecdbda48bb4f25d2d6",
+        "codex": "4544e8372c24592c15b615fcd5efd5a1ad7fb19f6e294a4b4dba245cd07eb43e",
+        "opencode": "7c850c906dad77c101f326bb0752485890eb0182e18ff1e09ffda361d072c3d1",
+        "gemini": "85a277fcca64235b9cb254235b7d73db03353a1642a10d656fe7e9e124784a8b",
+    },
+    "pre_next": {
+        "claude": "30c36d0edc857db9dad13d7f8b6835317d2c186cc18d480cfd67955e68cb351f",
+        "codex": "5fb307aa28128861af6e8012ad4059e15583d29c4347c1e2953fdaa37b7c3048",
+        "opencode": "07e3cde8b75d4072666756129e6b8bd28448dad899902397ceb0450e17d57fc3",
+        "gemini": "fb79530e96978c4ab204bfa7f2aa06884bfeaa8a13155760f077f489b49731f8",
+    },
+}
+
+
+def test_pre_jest_builders_keep_their_shipped_bytes():
+    """The 0.12.0 jest word must not leak into the recognised old skills.
+
+    Every `_pre_*_provider_text` builder (plus the snapshot they read) keeps
+    the exact bytes ptest shipped at the T6 base commit; only
+    `_provider_text` carries the new jest word. Otherwise every installed
+    0.x-0.11 skill would suddenly read as a user edit.
+    """
+    import hashlib
+
+    import ptest.agent_rules as rules_module
+
+    builders = {
+        "pre_graph": rules_module._pre_graph_provider_text,
+        "pre_green": rules_module._pre_green_provider_text,
+        "pre_loop_hint": rules_module._pre_loop_hint_provider_text,
+        "pre_five_command": rules_module._pre_five_command_provider_text,
+        "pre_coverage": rules_module._pre_coverage_provider_text,
+        "pre_one_gate": rules_module._pre_one_gate_provider_text,
+        "pre_quiet_tree": rules_module._pre_quiet_tree_provider_text,
+        "pre_push_coverage": rules_module._pre_push_coverage_provider_text,
+        "pre_same_gate": rules_module._pre_same_gate_provider_text,
+        "pre_next": rules_module._pre_next_provider_text,
+    }
+    assert set(builders) == set(_PRE_JEST_BUILDER_SHA256S)
+    for name, fn in builders.items():
+        for provider in ("claude", "codex", "opencode", "gemini"):
+            digest = hashlib.sha256(fn(provider)).hexdigest()
+            assert digest == _PRE_JEST_BUILDER_SHA256S[name][provider], (name, provider)
+            assert b"jest" not in fn(provider)
+
+
+def test_pre_jest_managed_skill_upgrades_in_place(tmp_path):
+    """An unedited 0.11 skill (jest-less) upgrades to the jest word in place.
+
+    Twin: a repo holding the exact 0.11 skill bytes must upgrade, not raise
+    already-exists; the user-edited half is
+    ``test_edited_skill_conflicts_before_any_rules_write``.
+    """
+    from ptest.agent_rules import _pre_jest_provider_text, _provider_text
+
+    target = tmp_path / ".claude" / "skills" / "ptest"
+    target.mkdir(parents=True)
+    old = _pre_jest_provider_text("claude")
+    assert b"Never invoke pytest, vitest, or npm test directly." in old
+    assert b"jest" not in old
+    (target / "SKILL.md").write_bytes(old)
+
+    plan = preview(tmp_path, agents=("claude",))
+    assert "update .claude/skills/ptest/SKILL.md" in plan.actions
+
+    result = apply(tmp_path, agents=("claude",))
+
+    assert result.changed is True
+    assert (target / "SKILL.md").read_bytes() == _provider_text("claude")
+    assert b"Never invoke pytest, vitest, jest, or npm test directly." in (
+        target / "SKILL.md").read_bytes()

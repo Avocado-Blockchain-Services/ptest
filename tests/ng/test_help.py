@@ -80,7 +80,7 @@ def test_help_topic_contents_are_command_specific(tmp_path, monkeypatch, capsys)
         "uninstall": ("--self", "--yes", "--dry-run", "--json",
                       "ptest-test-policy.md"),
         "update": ("--check", "--version", "--json", "PTEST_NO_UPDATE_CHECK"),
-        "optimize": ("runners: pytest and vitest (vitest: whole test files only)",),
+        "optimize": ("runners: pytest, vitest and jest (vitest and jest: whole test files only)",),
     }
     for topic, markers in expectations.items():
         assert main(("help", topic)) == 0

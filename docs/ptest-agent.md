@@ -1,7 +1,7 @@
 # ptest rules for coding agents
 
 Run every test command through `ptest` from the repository root (the directory
-holding the root `.ptest.toml`). Never invoke pytest, vitest, `npm test`,
+holding the root `.ptest.toml`). Never invoke pytest, vitest, jest, `npm test`,
 `go test`, or `cargo test` directly.
 
 ## The loop
