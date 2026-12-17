@@ -246,6 +246,24 @@ def test_sweep_removes_times_reports_and_coverage_dirs(d):
     assert kept.exists()
 
 
+def test_sweep_removes_a_killed_runs_nested_tmp(d, tmp_path):
+    """R4.6 / R20.18 smoke: a killed vitest run leaves <vcov>/.tmp/coverage-*.json;
+    the sweep removes the whole tree (it used to leave it behind silently),
+    and a link inside it is removed, never followed."""
+    vcov = d / ("vcov-%s" % ("4" * 32))
+    (vcov / ".tmp").mkdir(parents=True)
+    (vcov / ".tmp" / "coverage-0.json").write_text("{}")
+    (vcov / ".tmp" / "deeper").mkdir()
+    (vcov / ".tmp" / "deeper" / "x.json").write_text("{}")
+    target = tmp_path / "outside"
+    target.mkdir()
+    (target / "keep.txt").write_text("keep")
+    (vcov / ".tmp" / "link").symlink_to(target)
+    S.sweep_raw_reports(d)
+    assert not vcov.exists()
+    assert (target / "keep.txt").read_text() == "keep"
+
+
 def test_digest_is_the_canonical_sha256():
     assert S.digest({"b": 1, "a": [1, 2]}) == hashlib.sha256(
         json.dumps({"b": 1, "a": [1, 2]},

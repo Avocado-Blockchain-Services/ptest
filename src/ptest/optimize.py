@@ -282,7 +282,8 @@ def before(*, child: str | None, dirty: bool, red_runs: int,
         return failed
     if red_runs >= 2:
         reason = "optimize: suite still red after one fix: stop and decide"
-        return Outcome(_lines("phase before", reason), _decision(K.TELL_USER, None, reason), 0)
+        return Outcome(_lines("phase before", reason.removeprefix("optimize: ")),
+                       _decision(K.TELL_USER, None, reason), 0)
     reason = "optimize: measure the suite before any change"
     return Outcome(_lines("phase before", rule, f"red runs so far: {red_runs}"),
                    _decision(K.RUN, _full(True), reason), 0)
