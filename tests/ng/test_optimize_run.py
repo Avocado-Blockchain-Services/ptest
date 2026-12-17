@@ -339,6 +339,9 @@ def test_o8_4_green_scoped_run_stores_target_times(env):
         _record("tests/test_a.py::test_slow", "passed", call=1.0),
         _record("tests/test_a.py::test_other", "passed")))
     assert S.read_timings(d) == {"tests/test_a.py::test_slow": 1.75}
+    # 0.12.2: the time is tied to the bytes it was measured on.
+    assert S.read_measured(d) == {
+        "tests/test_a.py::test_slow": S.file_digest(env.root / "tests/test_a.py")}
 
 
 def test_hooks_never_raise(env, monkeypatch):

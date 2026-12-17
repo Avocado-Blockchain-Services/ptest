@@ -640,6 +640,14 @@ def test_speed_scoped_pair_records_reference_then_compares(
     text = "\n".join(lines)
     assert code == 0, lines
     assert "before 4.1 s · reference 2.0 s → now 1.2 s [faster]" in text, text
+    # persea smoke (0.12.1): a revert of the speed edit left the target
+    # "faster" on a time measured before the revert. Changed bytes = stale.
+    test_file = root / "tests/a.test.js"
+    test_file.write_text(test_file.read_text() + "\n// reverted\n")
+    code, lines = _call(monkeypatch, capsys, domain, root)
+    text = "\n".join(lines)
+    assert code == 0, lines
+    assert "reference 2.0 s → now unknown [open]" in text, text
     _rewrite_node(root, 1900.0)
     completed = case.invoke(domain, root, "tests/a.test.js", timeout=120)
     assert completed.code == 0, completed.stderr.decode()

@@ -749,6 +749,47 @@ def test_r20_12_no_reference_then_faster_then_open(
     assert "→ now 1.9 s [open]" in text, text
 
 
+def test_faster_reference_goes_stale_when_the_target_file_changes(
+        case, monkeypatch, capsys, fake_exec):
+    """persea smoke (0.12.1): a reverted speed commit kept its "faster" state
+    from the time measured before the revert."""
+    domain = case.domain()
+    root = _project(case, domain, fake_exec)
+    target = "tests/a.test.ts"
+    directory = _speed_session(case, domain, root, fake_exec, targets=[target])
+    S.record_references(directory, {target: 2.0})
+    S.record_references(directory, {target: 1.2},
+                        digests={target: S.file_digest(root / target)})
+    code, lines = _call(monkeypatch, capsys, domain, root)
+    assert "[faster]" in "\n".join(lines), lines
+    (root / target).write_text((root / target).read_text() + "\n// reverted\n")
+    code, lines = _call(monkeypatch, capsys, domain, root)
+    text = "\n".join(lines)
+    assert code == 0, lines
+    assert "[faster]" not in text, text
+    assert "reference 2.0 s → now unknown [open]" in text, text
+
+
+def test_file_target_ranks_by_its_overhead_not_its_tests():
+    """persea smoke (0.12.1) / R6.7 as decided 2026-12-17: a file target's
+    reducible time is its overhead's, so a file of many slow tests neither
+    outranks a slower single test nor counts its tests' time twice. Its
+    shown time stays the wall time (R11.4)."""
+    from ptest import optimize_facts as facts
+    timings = (
+        TestTiming("tests/big.test.ts > slow", "tests/big.test.ts", 0.0, 10.0, 0.0),
+        *(TestTiming(f"tests/f.test.ts > t{i}", "tests/f.test.ts", 0.0, 3.0, 0.0)
+          for i in range(10)))
+    files = (facts.FileOverhead(file="tests/f.test.ts", overhead_s=2.5, tests_s=30.0),)
+    worklist = optimize_worklist.build(timings, None, files=files, deps_capable=False)
+    ids = [t.test_id for t in worklist.targets]
+    file_target = next(t for t in worklist.targets if t.test_id == "tests/f.test.ts")
+    assert file_target.total_s == 32.5
+    assert file_target.reducible_s == 2.0
+    assert ids.index("tests/big.test.ts > slow") < ids.index("tests/f.test.ts")
+    assert ids[-1] == "tests/f.test.ts", ids
+
+
 def test_r20_12_file_target_shows_overhead(case, monkeypatch, capsys,
                                            fake_exec):
     """R20.12 / R6.7+R11.4: a file target shows its wall time with the

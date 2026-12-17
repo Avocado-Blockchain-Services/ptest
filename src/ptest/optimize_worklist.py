@@ -140,7 +140,11 @@ def _groups(
 
 
 def _file_targets(files: Sequence) -> list[SpeedTarget]:
-    """One target per slow file: the id is the file, the time its wall time."""
+    """One target per slow file: the id is the file, the time its wall time.
+
+    Its reducible time is its overhead's only (R6.7 as decided 2026-12-17):
+    the file's tests are targets of their own, so ranking a file by its wall
+    time counted their time twice and pushed single slow tests off the list."""
     found: list[SpeedTarget] = []
     for overhead in files:
         try:
@@ -153,7 +157,7 @@ def _file_targets(files: Sequence) -> list[SpeedTarget]:
             test_id=overhead.file, file=overhead.file,
             setup_s=overhead.overhead_s, call_s=overhead.tests_s,
             teardown_s=0.0, total_s=wall_s,
-            reducible_s=C.optimize_reducible_s(wall_s)))
+            reducible_s=C.optimize_reducible_s(overhead.overhead_s)))
     return found
 
 

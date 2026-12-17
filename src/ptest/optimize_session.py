@@ -63,6 +63,7 @@ BOUNDS: Mapping[str, int] = {
     "times.before.json": 8 * _MIB,
     "times.after.json": 8 * _MIB,
     "references.json": 256 * 1024,
+    "measured.json": 512 * 1024,
     REPORTER_COPY: 64 * 1024,
     JEST_REPORTER_COPY: 64 * 1024,
 }
@@ -556,8 +557,11 @@ def read_timings(directory: Path) -> dict[str, float]:
     return out
 
 
-def record_timings(directory: Path, timings: Mapping[str, float]) -> None:
-    """Merge; the newest value wins; the oldest entries give way to the bound."""
+def record_timings(directory: Path, timings: Mapping[str, float], *,
+                   digests: Mapping[str, str | None] | None = None) -> None:
+    """Merge; the newest value wins; the oldest entries give way to the bound.
+
+    ``digests`` ties each time to the bytes of its file (``record_measured``)."""
     fresh = {}
     for key, value in timings.items():
         if (not isinstance(key, str) or not 0 < len(key) <= _ID_MAX
@@ -576,6 +580,8 @@ def record_timings(directory: Path, timings: Mapping[str, float]) -> None:
                 del merged[key]
             data = _dump({"version": 1, "timings": merged})
         write_file(directory, "timings.json", data)
+        if digests is not None:
+            _record_measured_locked(directory, digests)
 
 
 # --------------------------------------------------------------- references
@@ -626,8 +632,11 @@ def read_references(directory: Path) -> dict[str, Reference]:
             for key, value in targets.items()}
 
 
-def record_references(directory: Path, seconds: Mapping[str, float]) -> None:
-    """Count one more run; a new id keeps this run as its reference (R11.1)."""
+def record_references(directory: Path, seconds: Mapping[str, float], *,
+                      digests: Mapping[str, str | None] | None = None) -> None:
+    """Count one more run; a new id keeps this run as its reference (R11.1).
+
+    ``digests`` ties each latest time to the bytes of its file (``record_measured``)."""
     fresh: dict[str, float] = {}
     for key, value in seconds.items():
         if (not isinstance(key, str) or not 0 < len(key) <= _ID_MAX
@@ -647,6 +656,74 @@ def record_references(directory: Path, seconds: Mapping[str, float]) -> None:
         if len(data) > BOUNDS["references.json"]:
             raise ValueError("references are over their bound")
         write_file(directory, "references.json", data)
+        if digests is not None:
+            _record_measured_locked(directory, digests)
+
+
+# ------------------------------------------------------- measured file bytes
+
+FILE_DIGEST_MAX_BYTES = 16 * _MIB
+
+
+def file_digest(path: Path) -> str | None:
+    """sha256 hex of a regular file's bytes; None when it is missing, not a
+    regular file, unreadable or over 16 MiB."""
+    try:
+        # O_NONBLOCK: a FIFO at the path must not hang the status line.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            data = handle.read(FILE_DIGEST_MAX_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(data) > FILE_DIGEST_MAX_BYTES:
+        return None
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_measured(directory: Path) -> dict[str, str]:
+    """Target id -> digest of its file when its latest time was measured.
+
+    A time whose file has other bytes now is stale (0.12.2: a reverted speed
+    commit kept its "faster" state). Absent file (sessions from 0.12.1): {}."""
+    raw = _id_list("measured.json", read_file(directory, "measured.json"), "digests")
+    if raw == []:
+        return {}
+    if not isinstance(raw, dict):
+        raise SessionError("damaged", "measured.json")
+    for key, value in raw.items():
+        if (not 0 < len(key) <= _ID_MAX or not isinstance(value, str)
+                or not _HEX64.fullmatch(value)):
+            raise SessionError("damaged", "measured.json")
+    return dict(raw)
+
+
+def _record_measured_locked(directory: Path, digests: Mapping[str, str | None]) -> None:
+    merged = read_measured(directory)
+    for key, value in digests.items():
+        if not isinstance(key, str) or not 0 < len(key) <= _ID_MAX:
+            raise ValueError("measured digests need test ids")
+        merged.pop(key, None)
+        if isinstance(value, str) and _HEX64.fullmatch(value):
+            merged[key] = value
+    data = _dump({"version": 1, "digests": merged})
+    while len(data) > BOUNDS["measured.json"] and merged:
+        for key in list(merged)[:max(1, len(merged) // 10)]:
+            del merged[key]
+        data = _dump({"version": 1, "digests": merged})
+    write_file(directory, "measured.json", data)
+
+
+def measured_is_stale(measured: Mapping[str, str], test_id: str, path: Path) -> bool:
+    """True when ``test_id``'s latest time was measured on other file bytes."""
+    recorded = measured.get(test_id)
+    return recorded is not None and file_digest(path) != recorded
 
 
 # ------------------------------------------------------------------ the mark

@@ -249,7 +249,8 @@ def _record_scoped_timings(ctx: RunContext, evidence) -> None:
         times = {t.id: _total(t) for t in tests
                  if t.id in wanted and t.outcome is C.Outcome.PASSED}
         if times:
-            S.record_timings(directory, times)
+            S.record_timings(directory, times, digests=_digests(
+                ctx, session, times))
 
 
 def _record_references(ctx: RunContext, result: C.RunResult,
@@ -275,9 +276,18 @@ def _record_references(ctx: RunContext, result: C.RunResult,
             seconds[target.test_id] = float(value)
     if seconds:
         try:
-            S.record_references(directory, seconds)
+            S.record_references(directory, seconds,
+                                digests=_digests(ctx, session, seconds))
         except (ValueError, S.SessionError):
             pass
+
+
+def _digests(ctx: RunContext, session: S.Session, ids) -> dict[str, str | None]:
+    """The bytes each measured target's file had at this run (0.12.2)."""
+    root = Path(ctx.checkout.root)
+    files = {t.test_id: t.file for t in session.targets}
+    return {test_id: S.file_digest(root / files[test_id])
+            for test_id in ids if test_id in files}
 
 
 def _coverage_config(ctx: RunContext) -> C.Config:

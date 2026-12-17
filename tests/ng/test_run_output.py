@@ -181,18 +181,23 @@ def test_queued_run_prints_waiting_line_then_repeats_with_elapsed(case):
 
     assert completed.code == 0
     lines = _ptest_lines(completed)
-    waiting = [line for line in lines if "waiting for 1 slot" in line]
+    waiting = [line for line in lines if "waiting" in line]
     assert len(waiting) == 2, lines
     first, second = waiting
+    # 0.12.2: a command project's run is exclusive. "waiting for 1 slot
+    # (0 of 8 free)" told an exclusive run's user that one free slot would
+    # do; it needs every other run gone, so the line names that instead.
     assert first.startswith(
-        "ptest: waiting for 1 slot (0 of 1 free) — in use by ")
+        "ptest: waiting: this run needs the whole machine; 1 run is still active"
+        " — in use by "), lines
+    assert "slot" not in first
     assert "queue timeout 4h" in first
     assert "(pid " in first  # the holder is named, never with argv/secrets
     assert "(position" not in first  # queue position is -v detail only
     assert first.endswith("run with ptest -v for scheduling and setup details")
     assert re.fullmatch(
-        r"ptest: still waiting for 1 slot \([01] of 1 free\) · \d+(\.\d+)?s",
-        second), lines
+        r"ptest: still waiting: this run needs the whole machine; 1 run is still"
+        r" active · \d+(\.\d+)?s", second), lines
     assert "ptest -v" not in second
     end = lines[-1]
     assert re.fullmatch(r"ptest: passed · \d+(\.\d+)?s", end), lines
@@ -786,7 +791,7 @@ def test_queue_timeout_refusal_keeps_code_message_and_hint_once(case):
     lines = _ptest_lines(completed) + [
         line for line in completed.stderr.decode("utf-8", "replace").splitlines()
         if line.startswith("queue-timeout:")]
-    waiting = [line for line in lines if "waiting for 1 slot" in line]
+    waiting = [line for line in lines if line.startswith("ptest: waiting")]
     assert len(waiting) == 1, lines
     assert "queue timeout 3s" in waiting[0]
     assert waiting[0].endswith("run with ptest -v for scheduling and setup details")

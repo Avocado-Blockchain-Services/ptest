@@ -15,7 +15,7 @@ import pytest
 
 from ptest import archive as A
 from ptest import contracts as C
-from ptest.optimize_ids import PYTEST_RULES, VITEST_RULES
+from ptest.optimize_ids import JEST_RULES, PYTEST_RULES, VITEST_RULES
 from support import write_file
 
 HEADER = ("| id | cluster | time | reason | covering test |\n"
@@ -117,7 +117,25 @@ def test_vitest_covering_must_be_a_test_file(tmp_path):
     with pytest.raises(A.ArchiveError) as error:
         _parse_vitest(_row(reason="duplicate-of src/a/helper.ts",
                            covering="src/a/helper.ts"))
-    assert error.value.message == "duplicate-of names an unsafe test id"
+    # 0.12.2: the jest smoke read "unsafe test id" for a safe helper path and
+    # could not tell what was wrong; the text now names the file-name rule.
+    assert error.value.message == "duplicate-of must be a *.test.* or *.spec.* file"
+
+
+@pytest.mark.parametrize("rules", [VITEST_RULES, JEST_RULES])
+def test_covering_file_without_test_name_names_the_rule(rules):
+    # 0.12.2 smoke nit: a covering test under __tests__/ without .test. in
+    # its name (J21.1) was refused as "not a safe test id".
+    with pytest.raises(A.ArchiveError) as error:
+        A.parse(_doc("| src/a/y.test.ts | c | 2.00 | covers-nothing-unique "
+                     "| src/__tests__/widget.tsx |"), rules=rules)
+    assert error.value.message == "covering test must be a *.test.* or *.spec.* file"
+
+
+def test_unsafe_covering_path_keeps_the_unsafe_wording():
+    with pytest.raises(A.ArchiveError) as error:
+        _parse_vitest(_row(reason="covers-nothing-unique", covering="../x.test.ts"))
+    assert error.value.message == "covering test is not a safe test id"
 
 
 def test_vitest_duplicate_of_must_name_the_covering_test():
@@ -131,7 +149,7 @@ def test_vitest_duplicate_of_names_an_unsafe_id():
     with pytest.raises(A.ArchiveError) as error:
         _parse_vitest(_row(reason="duplicate-of src/a/y.test.ts > title",
                            covering="src/a/y.test.ts > title"))
-    assert error.value.message == "duplicate-of names an unsafe test id"
+    assert error.value.message == "duplicate-of must be a test file for this runner"
 
 
 def test_vitest_row_without_covering_needs_tests_removed_code():

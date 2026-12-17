@@ -179,6 +179,37 @@ def test_aborted_names_commit_and_both_undo_ways():
     assert "abc1234" in text and "git mv" in text and "git revert" in text
 
 
+def test_aborted_with_nothing_to_undo_names_no_undo_steps():
+    # 0.11 smoke nit: with no commits --abort said "undo all: git revert the
+    # session commits below" and then listed nothing.
+    out = O.aborted(before_commit="abc1234", archived=[], commits=[])
+    row(out, K.TELL_USER, None, "optimize aborted: archive and commits were kept", 0)
+    text = "\n".join(out.lines)
+    assert "nothing was archived or committed, nothing to undo" in text
+    assert "undo one" not in text and "undo all" not in text and "git revert" not in text and "git mv" not in text
+
+
+def test_aborted_names_only_the_undo_step_that_applies():
+    commits_only = "\n".join(O.aborted(before_commit="abc", archived=[],
+                                        commits=["def\tspeed"]).lines)
+    assert "git revert" in commits_only and "git mv" not in commits_only
+    archived_only = "\n".join(O.aborted(before_commit="abc", archived=["t/test_a.py"],
+                                         commits=[]).lines)
+    assert "git mv" in archived_only and "git revert" not in archived_only
+
+
+@pytest.mark.parametrize("out", [
+    O.damaged(file="session.json", action=False),
+    O.runner_mismatch(stored="pytest", current="vitest", action=False),
+    O.busy(action=False),
+    O.before(child=None, dirty=False, red_runs=2, problem=None),
+], ids=["damaged", "runner-mismatch", "busy", "before-red"])
+def test_no_line_repeats_the_optimize_prefix(out):
+    # 0.11 smoke nit: "ptest: optimize: optimize: ..." (the reason already
+    # starts with "optimize: " and the line prefix adds it again).
+    assert not any("optimize: optimize:" in line for line in out.lines), out.lines
+
+
 def test_damaged_and_busy():
     row(O.damaged(file="session.json", action=False), K.REPORT, None,
         "optimize: session state is damaged (session.json)", 0)

@@ -69,7 +69,8 @@ def _decision(action: K, command: str | None, reason: str) -> C.NextAction:
 
 
 def _line(text: str) -> str:
-    return PREFIX + render.terminal_text(text)
+    # A reason already starting with "optimize: " must not repeat the prefix.
+    return PREFIX + render.terminal_text(text.removeprefix("optimize: "))
 
 
 def _lines(*texts: str) -> tuple[str, ...]:
@@ -465,10 +466,18 @@ def finished(*, outcome: str, summary: Summary) -> Outcome:
 @_safe
 def aborted(*, before_commit: str | None, archived: Sequence[str],
             commits: Sequence[str]) -> Outcome:
+    if not archived and not commits:
+        # O11.2's reason stays; an empty "undo all" list misled (0.12.2).
+        lines = ["aborted: nothing was archived or committed, nothing to undo",
+                 f"before commit: {before_commit or 'unknown'}"]
+        return Outcome(tuple(_line(t) for t in lines), _decision(
+            K.TELL_USER, None, "optimize aborted: archive and commits were kept"), 0)
     lines = ["aborted: the archive and all commits were kept",
-             f"before commit: {before_commit or 'unknown'}",
-             "undo one: git mv each archived test back to its original path, drop its row",
-             "undo all: git revert the session commits below"]
+             f"before commit: {before_commit or 'unknown'}"]
+    if archived:
+        lines.append("undo one: git mv each archived test back to its original path, drop its row")
+    if commits:
+        lines.append("undo all: git revert the session commits below")
     lines += ["archived tests:"] + _bounded(list(archived)) if archived else []
     lines += ["session commits:"] + _bounded(list(commits)) if commits else []
     return Outcome(tuple(_line(t) for t in lines), _decision(

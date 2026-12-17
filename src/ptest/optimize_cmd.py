@@ -515,6 +515,7 @@ def _target_rows(project: _Project, directory: Path, session: S.Session):
     if facts.capabilities.scoped_reference:
         return _reference_rows(project, directory, session, loaded, facts)
     timings = S.read_timings(directory)
+    measured = S.read_measured(directory)
     rows = []
     for target in session.targets:
         archived = loaded is not None and archive.covers(
@@ -523,6 +524,8 @@ def _target_rows(project: _Project, directory: Path, session: S.Session):
             loaded, target.test_id, rules=facts.ids)
         present = os.path.lexists(project.root / target.file)
         now_s = timings.get(target.test_id)
+        if S.measured_is_stale(measured, target.test_id, project.root / target.file):
+            now_s = None    # measured on bytes the file no longer has (0.12.2)
         rows.append(optimize.TargetRow(
             target.test_id, target.baseline_s, now_s,
             optimize.target_state(target.baseline_s, now_s, left_slow=left_slow,
@@ -534,6 +537,7 @@ def _reference_rows(project: _Project, directory: Path, session: S.Session,
                     loaded: archive.Archive | None, facts: F.RunnerFacts):
     """Speed rows from the scoped reference times (spec R11)."""
     references = S.read_references(directory)
+    measured = S.read_measured(directory)
     rows = []
     for target in session.targets:
         archived = loaded is not None and archive.covers(
@@ -542,6 +546,10 @@ def _reference_rows(project: _Project, directory: Path, session: S.Session,
             loaded, target.test_id, rules=facts.ids)
         present = os.path.lexists(project.root / target.file)
         reference = references.get(target.test_id)
+        # The latest time was measured on bytes the file no longer has (a
+        # reverted speed commit, an unmeasured edit): not proof (0.12.2).
+        stale = reference is not None and S.measured_is_stale(
+            measured, target.test_id, project.root / target.file)
         if archived:
             state = "archived"
         elif left_slow:
@@ -550,13 +558,15 @@ def _reference_rows(project: _Project, directory: Path, session: S.Session,
             state = "gone"
         elif reference is None:
             state = "needs reference"
+        elif stale:
+            state = "open"
         elif reference.now_s < optimize.FASTER_SHARE * reference.reference_s:
             state = "faster"
         else:
             state = "open"
         rows.append(optimize.TargetRow(
             _vitest_display_id(target.test_id), target.baseline_s,
-            None if reference is None else reference.now_s, state,
+            None if reference is None or stale else reference.now_s, state,
             reference_s=None if reference is None else reference.reference_s))
     return rows
 

@@ -42,6 +42,8 @@ class IdRules:
     is_test_file: Callable[[str], bool]                      # base name -> test file
     entry_violation: Callable[[str, frozenset[str]], str | None]
     tests_in_file: Callable[[bytes, str], tuple[str, ...] | None]
+    # duplicate-of / covering id -> what is wrong past "unsafe", or None
+    ref_id_detail: Callable[[str], str | None] = lambda _text: None
 
 
 # ------------------------------------------------------------------ pytest
@@ -169,6 +171,16 @@ def _vitest_row_id_problem(test_id: str) -> str | None:
     return "row id is not a safe test id"
 
 
+def _vitest_ref_id_detail(text: str) -> str | None:
+    """Why a duplicate-of / covering id is refused, when the path itself is safe."""
+    if VITEST_SEPARATOR in text and _vitest_valid_file_id(
+            text.split(VITEST_SEPARATOR, 1)[0]):
+        return "must be a test file for this runner"
+    if isinstance(text, str) and _vitest_valid_file_id(text + ".test.ts"):
+        return "must be a *.test.* or *.spec.* file"
+    return None
+
+
 def _vitest_split_left_slow(line: str) -> tuple[str, str] | None:
     if not line.startswith("- "):
         return None
@@ -228,6 +240,7 @@ VITEST_RULES = IdRules(
     is_test_file=_vitest_is_test_file,
     entry_violation=_vitest_entry_violation,
     tests_in_file=_vitest_tests_in_file,
+    ref_id_detail=_vitest_ref_id_detail,
 )
 
 

@@ -2354,8 +2354,11 @@ def wait_for_grant(domain: C.DomainPaths, admission: C.AdmissionRequest, *,
             # and show that, never an impossible request.
             needed = (min(requested_slots, limit) if limit is not None
                       else requested_slots)
+            # An exclusive run needs every other run gone, not one free
+            # slot: "waiting for 1 slot (0 of 8 free)" misled (0.12.2).
             blocker = (scheduler.admission_blocker(domain, run_id)
-                       if free is None or free >= needed else None)
+                       if admission.exclusive or free is None or free >= needed
+                       else None)
             progress.emit(progress.format_waiting(
                 needed=needed, free=free, limit=limit,
                 timeout_s=queue_timeout_s, holders=holders,

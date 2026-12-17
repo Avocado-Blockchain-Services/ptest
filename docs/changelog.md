@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.12.2
+
+- `ptest optimize`: a target's latest time counts only while its test file
+  still has the bytes it was measured on. After a reverted speed commit (or
+  an edit not yet measured) the row shows `now unknown [open]`, not
+  `[faster]`, and the finish summary no longer counts it faster. A speed-up
+  made outside the test file (a helper, a fixture) is not caught by this.
+- `ptest optimize` (vitest, jest): a file target is ranked by its overhead,
+  not its wall time, so it no longer pushes single slow tests off the
+  40-target list or counts its tests' time twice. Its shown time is still
+  the wall time.
+- An exclusive run (a command project, an unreadable jest or vitest
+  config) waiting in the queue says
+  `waiting: this run needs the whole machine; N runs are still active`,
+  not `waiting for 1 slot (0 of 8 free)`.
+- `ptest optimize --abort` with nothing archived or committed says
+  `nothing to undo` instead of an empty `undo all` list; each undo step is
+  printed only when it applies.
+- `ARCHIVE.md` (vitest, jest): a `duplicate-of` or covering test that is a
+  safe path but not a `*.test.*`/`*.spec.*` file is refused with that rule
+  (`covering test must be a *.test.* or *.spec.* file`), not "unsafe test
+  id". Optimize status lines no longer repeat `optimize: optimize:`.
+
 ## 0.12.1
 
 - `ptest optimize` (vitest, jest): the finish line counts a speed target

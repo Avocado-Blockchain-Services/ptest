@@ -569,6 +569,17 @@ function) and T5 (one call site): T5 rebases on T4.
 2. Whole files only: kept.
 3. Per-file overhead: in scope for 0.11 (R6.7, R6.8), not a follow-up.
 
+## Decided after the 0.12.1 persea smoke (2026-12-17, orchestrator)
+
+4. **A file target ranks by its overhead (R6.7).** Its reducible time is `max(0, overhead_s - 0.5 s)`;
+   its shown time and its "faster" check stay the wall time. Ranking by wall time counted the file's
+   tests twice (they are targets of their own) and pushed single slow tests off the 40-target list.
+5. **A time is proof only for the bytes it was measured on (R11, O8.4).** With each latest time ptest
+   stores the sha256 of the target's file (`measured.json` in the session directory). When the file has
+   other bytes now (a speed commit reverted after lost lines, an edit not yet measured) the row shows
+   `now unknown [open]`, so it is neither faster in the status nor in the finish summary. A speed-up
+   made outside the test file (a helper, a fixture, the source) is not seen by this check.
+
 The original questions, for the record:
 
 1. **Coverage scope on vitest.** The session keeps the project's own `coverage.include` (R4.3). On the

@@ -627,6 +627,23 @@ def test_speed_rows_and_s1(env, baseline):
                             "speed: no target left: commit and move on")
 
 
+def test_faster_time_goes_stale_when_the_target_file_changes(env, baseline):
+    """persea smoke (0.12.1): after the after phase reverted the speed commit
+    the finish line still counted the target faster, from a time measured on
+    the reverted bytes. A time counts only while the file is unchanged."""
+    domain, root, call = env
+    d = _in_speed(env, baseline)
+    target_file = root / "tests/test_a.py"
+    S.record_timings(d, {"tests/test_a.py::test_slow": 1.0},
+                     digests={"tests/test_a.py::test_slow": S.file_digest(target_file)})
+    _, lines = call()
+    assert any("[faster]" in line for line in lines), lines
+    target_file.write_text(target_file.read_text() + "\n# reverted\n")
+    _, lines = call()
+    assert not any("[faster]" in line for line in lines), lines
+    assert any("[open]" in line for line in lines), lines
+
+
 def test_s2_speed_deadline(env, baseline):
     """O8.6 / S2."""
     domain, root, call = env
@@ -874,8 +891,9 @@ def test_a3_yardstick_and_measured_file_changes(env, baseline, what):
 @pytest.mark.parametrize("phase", ["before", "prune", "speed", "after"])
 def test_o17_10_abort_in_every_phase_keeps_the_repository(env, baseline, phase):
     """O11.2 / O17.10: --abort ends the session in any phase, leaves the
-    repository byte-identical, prints the before commit and both undo ways,
-    and leaves the mark alone."""
+    repository byte-identical, prints the before commit and the undo ways
+    that apply (0.12.2: none here, so it says nothing is to undo), and
+    leaves the mark alone."""
     domain, root, call = env
     if phase == "before":
         d = _started(env)
@@ -890,7 +908,13 @@ def test_o17_10_abort_in_every_phase_keeps_the_repository(env, baseline, phase):
     code, lines = call("--abort")
     assert code == 0
     assert _next(lines) == ("tell-user", None, "optimize aborted: archive and commits were kept")
-    assert any("git mv" in line for line in lines) and any("git revert" in line for line in lines)
+    if phase == "after":    # _in_after committed a speed change
+        assert any("git revert" in line for line in lines), lines
+        assert not any("nothing to undo" in line for line in lines), lines
+    else:
+        assert any("nothing to undo" in line for line in lines), lines
+        assert not any("git revert" in line for line in lines), lines
+    assert not any("git mv" in line for line in lines), lines    # nothing archived
     assert _tree(root) == snapshot
     assert S.read_mark(d) == 123.0
     assert not (d / "session.json").exists()

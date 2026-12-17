@@ -208,11 +208,15 @@ def _row(cells: list[str], number: int, rules: IdRules) -> ArchiveRow:
     if reason.startswith("duplicate-of "):
         duplicate_of = reason[len("duplicate-of "):]
         if not rules.valid_ref_id(duplicate_of):
-            raise ArchiveError("duplicate-of names an unsafe test id", number)
+            detail = rules.ref_id_detail(duplicate_of)
+            raise ArchiveError(f"duplicate-of {detail}" if detail
+                               else "duplicate-of names an unsafe test id", number)
     elif reason not in REASONS[1:]:
         raise ArchiveError("row reason is not one of the three known reasons", number)
     if covering and not rules.valid_ref_id(covering):
-        raise ArchiveError("covering test is not a safe test id", number)
+        detail = rules.ref_id_detail(covering)
+        raise ArchiveError(f"covering test {detail}" if detail
+                           else "covering test is not a safe test id", number)
     if reason != "tests-removed-code" and not covering:
         raise ArchiveError("row needs a covering test", number)
     if duplicate_of is not None and covering != duplicate_of:
