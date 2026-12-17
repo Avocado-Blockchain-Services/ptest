@@ -37,7 +37,10 @@ from ptest import exclusive, operations, scheduler
 # never grants or never ends fails within them instead of hanging.
 _OPTIONS = ("--queue-timeout", str(EXEC_S), "--timeout", str(EXEC_S))
 _QUEUE_TIMEOUT_CODE = 75
-_WAITING = re.compile(rb"ptest: waiting for (\d+) slots? \((\d+) of 2 free\)")
+# 0.12.2: an exclusive run's waiting line names what it waits for (every
+# other run gone), not a slot count it does not need.
+_WAITING = re.compile(rb"ptest: waiting: (?:[^\n]*; )?this run needs the whole machine; "
+                      rb"(\d+) runs? (?:is|are) still active")
 
 
 def _read_until(fd: int, pattern: re.Pattern) -> bytes:
@@ -153,9 +156,11 @@ def test_fifo_behind_exclusive(case, tmp_path):
         reap(procs)
         release.close()
     assert holder_code == 0, holder_err
-    # Both print today's waiting line: every slot held by A.
-    assert _WAITING.search(b_wait).group(1, 2) == (b"2", b"0"), b_wait
-    assert _WAITING.search(c_wait).group(2) == b"0", c_wait
+    # Both print the waiting line: A holds the machine; C also waits for B.
+    assert _WAITING.search(b_wait).group(1) == b"1", b_wait
+    assert b"queued first" not in b_wait, b_wait
+    assert _WAITING.search(c_wait).group(1) == b"1", c_wait
+    assert b"ptest: waiting: 1 earlier run is queued first; " in c_wait, c_wait
     holder_text = re.compile(r" — in use by \S+ \(pid \d+\)".encode())
     assert holder_text.search(b_wait) and holder_text.search(c_wait)
     assert b_code == 0, b_wait + b_err
@@ -193,7 +198,7 @@ def test_exclusive_waits_for_running_test_run(case, tmp_path):
         release.close()
         ready.close()
     assert run_code == 0, run_err
-    assert _WAITING.search(waited).group(1) == b"2", waited
+    assert _WAITING.search(waited).group(1) == b"1", waited
     assert code == 0, waited + err
     assert out == b""
     data = status(domain, repo)
