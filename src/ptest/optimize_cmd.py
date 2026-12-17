@@ -790,7 +790,8 @@ def _finish(project: _Project, directory: Path, session: S.Session, outcome: str
         archived=0 if loaded is None else len(loaded.rows),
         restored=len(was - now_archived),
         faster=states.count("faster"), left_slow=states.count("left-slow"),
-        not_attempted=states.count("open"),
+        # R11.3: "needs reference" (a scoped-reference target nobody ran) is open.
+        not_attempted=states.count("open") + states.count("needs reference"),
         serial_before_s=session.before_serial_s,
         serial_after_s=None if outcome == "nothing-changed" else _serial_after(project)[0],
         lost=tuple(lost), restore=tuple(restore))

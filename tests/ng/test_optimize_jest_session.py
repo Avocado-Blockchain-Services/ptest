@@ -696,6 +696,35 @@ def test_green_jest_full_run_prints_no_advice_and_writes_no_mark(
 
 # ------------------------------------------------- after, finish (drive)
 
+def test_finish_counts_an_untouched_target_as_not_attempted(
+        case, monkeypatch, capsys, fake_exec):
+    """persea smoke (0.12): a target nobody ran has state "needs reference"
+    under scoped references (R11.3: it stays open), yet the finish line said
+    "0 not attempted" for 39 such targets."""
+    domain = case.domain()
+    root = _project(case, domain, fake_exec,
+                    tests=[("tests/a.test.js", ["adds"], 5000.0, "passed")])
+    code, lines = _call(monkeypatch, capsys, domain, root, "--start")
+    assert code == 0, lines
+    completed = case.invoke(domain, root, "--full", "--cov", timeout=120)
+    assert completed.code == 0, completed.stderr.decode()
+    code, lines = _call(monkeypatch, capsys, domain, root, "--done", "prune")
+    assert code == 0, lines
+    assert S.load(_dir(domain, root)).targets, "the 5 s test must be a target"
+    support.write_file(root / "NOTES.md", "speed: nothing tried\n")
+    support.git(root, "add", "-A")
+    support.git(root, "commit", "-qm", "notes")
+    code, lines = _call(monkeypatch, capsys, domain, root, "--done", "speed")
+    assert code == 0, lines
+    completed = case.invoke(domain, root, "--full", "--cov", timeout=120)
+    assert completed.code == 0, completed.stderr.decode()
+    code, lines = _call(monkeypatch, capsys, domain, root)
+    assert code == 0, lines
+    targets = [line for line in lines if "targets:" in line]
+    assert targets, lines
+    assert targets[0].endswith("targets: 0 faster, 0 left slow, 1 not attempted"), targets
+
+
 def test_after_clean_comparison_finishes(case, monkeypatch, capsys, fake_exec):
     """O9.5/O11.1/F1b: from a real drive (start, before, prune, speed with
     a committed test change, after) a clean comparison finishes the

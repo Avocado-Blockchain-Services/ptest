@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.1
+
+- `ptest optimize` (vitest, jest): the finish line counts a speed target
+  nobody ran ("needs reference") as not attempted; it said 0.
+
 ## 0.12.0
 
 - New runner kind `jest` (`--runner ...|jest|...`, `ptest init` autodetect).
