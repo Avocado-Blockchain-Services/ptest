@@ -454,6 +454,13 @@ _VITEST_CONFIG_NAMES = (
     "vite.config.mjs", "vite.config.mts",
 )
 """Supported Vitest/Vite config basenames, in discovery order."""
+_JEST_CONFIG_NAMES = (
+    "jest.config.js", "jest.config.ts", "jest.config.mjs",
+    "jest.config.cjs", "jest.config.mts", "jest.config.cts",
+    "jest.config.json",
+)
+"""Supported Jest config basenames, in discovery order (names only: jest
+configs are code and are never parsed)."""
 _VITEST_DEFAULT_TEST_FILE = re.compile(
     r"(?i)(?:^|/)[^/]+\.(?:test|spec)\.(?:[cm]?[jt]sx?)$")
 

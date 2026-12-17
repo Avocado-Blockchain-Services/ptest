@@ -372,7 +372,9 @@ CATALOG: tuple[ChecklistEntry, ...] = (
                 "ptest does not own per-test selection: an explicit-base "
                 "root ptest --changed --base REF delegates affected children "
                 "to native --changed REF, while no explicit base uses the "
-                "full-suite fallback. Cite policy, routing, and triggers. "
+                "full-suite fallback. For Jest, ptest has no per-test "
+                "selection: bare ptest delegates to native --changedSince "
+                "REF. Cite policy, routing, and triggers. "
                 "Use N/A only when the runner has no ptest-owned selection "
                 "policy or per-test protocol; missing evidence is unknown, "
                 "never N/A."),

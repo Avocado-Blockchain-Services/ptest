@@ -18,6 +18,7 @@ from pathlib import Path
 
 from . import archive as _archive
 from . import contracts as C
+from .adapters.jest import JEST_ENTRY
 from .adapters.pytest import reject_unowned_controls, require_python_launcher
 from .adapters.vitest import VITEST_ENTRY, VITEST_EXCLUSIVE_NOTE
 from .files import read_regular
@@ -979,6 +980,12 @@ _PLAYWRIGHT_CONFIG_NAMES = (
 _PLAYWRIGHT_IMPORT = "@playwright/test"
 _HEAD_BYTES = 4096
 
+#: Jest smoke/example candidate shape (J12.2): the name pattern with
+#: js|jsx|ts|tsx only. The 30-form m/c names are test files but never
+#: candidates; `__tests__/` helpers without the name pattern are not
+#: candidates either.
+_JEST_CANDIDATE_RE = re.compile(r"\.(test|spec)\.(js|jsx|ts|tsx)$")
+
 
 
 
@@ -1054,6 +1061,18 @@ def _imports_playwright(root: Path, rel: str) -> bool:
     return _PLAYWRIGHT_IMPORT in head
 
 
+def _is_jest_candidate(rel: str) -> bool:
+    """True for a jest smoke/example candidate (J12.2).
+
+    The name pattern on the basename only, never under a ``node_modules``
+    segment. ``__tests__/`` files without the name pattern are helpers,
+    not candidates.
+    """
+    if "node_modules" in rel.split("/"):
+        return False
+    return bool(_JEST_CANDIDATE_RE.search(Path(rel).name))
+
+
 def _is_vitest_candidate(root: Path, rel: str,
                          excludes: tuple[_CompiledGlob, ...],
                          includes: tuple[_CompiledGlob, ...],
@@ -1105,12 +1124,13 @@ def iter_candidates(root: Path, test_root: str, kind: C.RunnerKind,
     candidate: name shape, vitest exclude/include globs, the Playwright
     testDir, ``@playwright/test`` imports, and src-first ordering under a
     dot root. ``budget`` is the shared ``[remaining]`` entry counter. For
-    vitest, hidden archive paths are skipped when the checkout holds an
-    archive the config does not claim (R9.2); pytest candidates are
-    unchanged.
+    vitest and jest, hidden archive paths are skipped when the checkout
+    holds an archive the config does not claim (R9.2); jest candidates
+    use the ``.(test|spec).(js|jsx|ts|tsx)`` basename shape with no
+    ``node_modules`` segment; pytest candidates are unchanged.
     """
     filters = _vitest_filters(root) if kind is C.RunnerKind.VITEST else None
-    skip_archive = kind is C.RunnerKind.VITEST \
+    skip_archive = kind in (C.RunnerKind.VITEST, C.RunnerKind.JEST) \
         and _archive.ignore_dir(root, config) is not None
     seen: set[str] = set()
     visited: set[str] = set()
@@ -1133,6 +1153,8 @@ def iter_candidates(root: Path, test_root: str, kind: C.RunnerKind,
                         or name.endswith("_test.py"):
                     yield rel
             elif filters is not None and _is_vitest_candidate(root, rel, *filters):
+                yield rel
+            elif kind is C.RunnerKind.JEST and _is_jest_candidate(rel):
                 yield rel
 
 
@@ -1159,7 +1181,8 @@ def check_config(config: C.Config, *, project: str = ".") -> Executability:
     example: str | None = None
     roots = config.runner.test_roots
     first_root = roots[0] if roots else "."
-    if kind is C.RunnerKind.PYTEST or kind is C.RunnerKind.VITEST:
+    if kind is C.RunnerKind.PYTEST or kind is C.RunnerKind.VITEST \
+            or kind is C.RunnerKind.JEST:
         example = _example_test(root, first_root, kind, config=config)
 
     if kind is C.RunnerKind.PYTEST:
@@ -1305,6 +1328,42 @@ def check_config(config: C.Config, *, project: str = ".") -> Executability:
                 full=False, example=example)
         parallel = "inside vitest (its own workers)"
         parallel_short = "inside vitest"
+        setup = C.display_setup(config.setup.argv) if config.setup is not None else None
+        caveats = [f"parallel: {parallel}"]
+        if setup is not None:
+            caveats.append(f"setup: {setup} (ptest runs it when needed)")
+        return Executability(
+            project=project, runner=kind.value, status=STATUS_CAVEAT,
+            caveats=tuple(caveats), reason=None, fix=None,
+            full=True, example=example,
+            parallel=parallel, parallel_short=parallel_short,
+            parallel_fix=None, setup=setup,
+            full_suite=None, full_blocked=None)
+
+    if kind is C.RunnerKind.JEST:
+        launcher = config.runner.launcher
+        if not (launcher == ("node",)
+                or (len(launcher) == 1 and Path(launcher[0]).is_absolute()
+                    and Path(launcher[0]).name == "node")):
+            return Executability(
+                project=project, runner=kind.value,
+                status=STATUS_NOT_EXECUTABLE, caveats=(),
+                reason="jest launcher must be node",
+                fix=f'set [runner] launcher = ["node"] in {cfg}',
+                full=False, example=example)
+        if not _regular_present(root, JEST_ENTRY) and config.setup is None:
+            from .config import node_install_argv
+            install = node_install_argv(root) or ("npm", "install")
+            quoted = ", ".join(f'"{token}"' for token in install)
+            return Executability(
+                project=project, runner=kind.value,
+                status=STATUS_NOT_EXECUTABLE, caveats=(),
+                reason="node_modules/jest/bin/jest.js is missing",
+                fix=f'run {" ".join(install)}, or declare [setup] argv = [{quoted}]'
+                    f' in {cfg}',
+                full=False, example=example)
+        parallel = "inside jest (its own workers)"
+        parallel_short = "inside jest"
         setup = C.display_setup(config.setup.argv) if config.setup is not None else None
         caveats = [f"parallel: {parallel}"]
         if setup is not None:

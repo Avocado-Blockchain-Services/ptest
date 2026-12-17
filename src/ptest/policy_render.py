@@ -132,6 +132,9 @@ def _project_lines(project, *, markdown: bool) -> list[str]:
     if project.vitest_not_inspected:
         lines.append("vitest coverage thresholds: not inspected "
                      "(config is code)")
+    if project.jest_not_inspected:
+        lines.append("jest coverage thresholds: not inspected "
+                     "(config is code)")
     found = _instruction_lines(project.instructions)
     if found:
         lines.append(CONFLICT_HEADER)

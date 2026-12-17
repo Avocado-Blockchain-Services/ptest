@@ -159,7 +159,8 @@ def choose_candidate(root: Path, kind: C.RunnerKind,
     Files with no test definition sort after files that define a test, so
     the smoke run executes a real test instead of an empty collection.
     """
-    if kind not in (C.RunnerKind.PYTEST, C.RunnerKind.VITEST):
+    if kind not in (C.RunnerKind.PYTEST, C.RunnerKind.VITEST,
+                      C.RunnerKind.JEST):
         return None
     if not isinstance(root, Path):
         raise TypeError("choose_candidate requires a Path root")

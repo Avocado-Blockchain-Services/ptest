@@ -48,6 +48,9 @@ _VITEST_CONFIG_RES = (
     re.compile(r"^vitest\.workspace\.(ts|mts|cts|js|mjs|cjs)$"),
     re.compile(r"^vite\.config\.(ts|mts|cts|js|mjs|cjs)$"),
 )
+_JEST_CONFIG_RES = (
+    re.compile(r"^jest\.config\.(js|ts|mjs|cjs|mts|cts|json)$"),
+)
 
 _PRAGMA_MAX_ENTRIES = 20_000
 _PRAGMA_MAX_PY_FILES = 5_000
@@ -73,6 +76,7 @@ class ProjectPolicyFacts:
     pragma_count: int = 0
     pragma_complete: bool = True  # False when a scan bound stopped the count
     vitest_not_inspected: bool = False
+    jest_not_inspected: bool = False
     instructions: InstructionScan = field(default_factory=InstructionScan)
     notes: tuple[str, ...] = ()
 
@@ -390,6 +394,20 @@ def _vitest_present(project_dir: Path, runner: Any) -> bool:
                for pattern in _VITEST_CONFIG_RES for name in entries)
 
 
+def _jest_present(project_dir: Path, runner: Any) -> bool:
+    kind = getattr(getattr(runner, "kind", None), "value",
+                   getattr(runner, "kind", None))
+    if kind == "jest" or str(kind) == "jest":
+        return True
+    try:
+        entries = {entry.name for entry in os.scandir(project_dir)}
+    except OSError:
+        return False
+    # Name match only: jest configs are code and are never opened.
+    return any(pattern.match(name) is not None
+               for pattern in _JEST_CONFIG_RES for name in entries)
+
+
 def _count_pragma(project_dir: Path, test_roots: tuple[str, ...],
                   notes: list[str]) -> tuple[int, bool]:
     """Count `# pragma: no cover` lines under project_dir (D12 bounds)."""
@@ -529,6 +547,7 @@ def _project_facts(name: str, project_dir: Path,
         pragma_count, pragma_complete = _count_pragma(
             project_dir, test_roots, notes)
         vitest = _vitest_present(project_dir, runner)
+        jest = _jest_present(project_dir, runner)
         instructions = _scan_instructions(project_dir, notes)
         return ProjectPolicyFacts(
             project=name, gates=tuple(gates),
@@ -536,7 +555,8 @@ def _project_facts(name: str, project_dir: Path,
             branch_sources=tuple(branch_sources),
             omit=omit_shown, omit_total=omit_total,
             pragma_count=pragma_count, pragma_complete=pragma_complete,
-            vitest_not_inspected=vitest, instructions=instructions,
+            vitest_not_inspected=vitest, jest_not_inspected=jest,
+            instructions=instructions,
             notes=tuple(notes))
     except Exception as exc:  # never raise for repository content
         _note(notes, f"project {name} could not be inspected ({exc})")

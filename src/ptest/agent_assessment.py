@@ -1686,6 +1686,7 @@ def _collect_packet_context(*, child_root: Path, scan_start: str,
     priority = [".ptest.toml"]
     priority.extend(sorted(rel for rel in rels if "/" not in rel and (
         rel in RC._VITEST_CONFIG_NAMES
+        or rel in RC._JEST_CONFIG_NAMES
         or rel in _RUNNER_CONFIG_BASENAMES
         or rel in _DECLARATION_BASENAMES
         or fnmatch.fnmatchcase(rel, "requirements*.txt"))))
@@ -1755,6 +1756,15 @@ def _collect_packet_context(*, child_root: Path, scan_start: str,
                         missing.append(entry)
             if len(missing) != len(context.missing):
                 context = RC.replace(context, missing=tuple(missing))
+    elif runner_kind == "jest":
+        # No jest parser in 0.12: the generic review context with the
+        # present jest configs and package.json named as config files.
+        configs = {rel for rel in rels
+                   if "/" not in rel
+                   and (rel in RC._JEST_CONFIG_NAMES or rel == "package.json")}
+        context = RC.ReviewContext(
+            runner_kind="jest", config_paths=tuple(sorted(configs)),
+            missing=(("config", "not-collected"),))
     else:
         context = RC.empty_context(runner_kind)
     return context
@@ -1770,7 +1780,8 @@ _RANKABLE_CONFIG_NAMES = frozenset({
     "pytest.toml", ".pytest.toml", "tox.ini", "setup.cfg",
     "package.json", "vitest.config.ts", "vitest.config.js",
     "vite.config.ts", "vite.config.js", "jest.config.ts",
-    "jest.config.js",
+    "jest.config.js", "jest.config.mjs", "jest.config.cjs",
+    "jest.config.mts", "jest.config.cts", "jest.config.json",
 })
 
 

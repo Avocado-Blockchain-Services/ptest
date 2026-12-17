@@ -18,7 +18,7 @@ FACT_KEYS: tuple[str, ...] = (
     "setup", "full_suite", "full_blocked",
 )
 
-_RUNNERS = frozenset({"pytest", "vitest", "command", "unknown"})
+_RUNNERS = frozenset({"pytest", "vitest", "jest", "command", "unknown"})
 
 
 def terminal_width(width: int | None = None) -> int:

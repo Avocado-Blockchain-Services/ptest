@@ -6,7 +6,8 @@ the setup baseline from ``config._fresh_config``. Applied changes are
 limited to what the deterministic doctor items know exactly: a stale
 ``-n 0`` serial fallback, a ``[setup]`` argv missing its test-dependency
 group/extra, a ``[selection]`` draft when coverage is configured, and the
-missing ``node_modules`` exemption on a vitest ``[selection]`` policy.
+missing ``node_modules`` exemption on a vitest or jest ``[selection]``
+policy.
 Model-review findings about test code are never applied.
 
 File edits are line surgery on the existing bytes: only managed
@@ -1231,10 +1232,12 @@ def plan_project(root: Path, declaration: str, config: C.Config, *,
         have_outputs = tuple(
             item for item in selection["non_input_outputs"]
             if isinstance(item, str))
-    if kind is C.RunnerKind.VITEST and "node_modules" not in have_outputs:
+    if kind in (C.RunnerKind.VITEST, C.RunnerKind.JEST) \
+            and "node_modules" not in have_outputs:
         # Vite writes its cache under node_modules (e.g. .vite-temp), so
         # an existing vitest config without that exemption can never
-        # record a baseline.  Append only the missing exemption, keeping
+        # record a baseline; jest projects keep the same exemption as
+        # vitest.  Append only the missing exemption, keeping
         # any hand-tuned entries; dependency changes stay governed by the
         # lockfile/setup fingerprint.
         changes.append(FieldChange(
@@ -1291,7 +1294,8 @@ def plan_project(root: Path, declaration: str, config: C.Config, *,
             changes, notes if notes is not None else [])
     _drop_bytecode_inputs(parsed, changes,
                           notes if notes is not None else [])
-    if tree_drafts and kind in (C.RunnerKind.PYTEST, C.RunnerKind.VITEST):
+    if tree_drafts and kind in (C.RunnerKind.PYTEST, C.RunnerKind.VITEST,
+                                  C.RunnerKind.JEST):
         _draft_gitignored(config, project_dir, changes,
                           notes if notes is not None else [])
     if not changes:

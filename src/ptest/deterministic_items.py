@@ -142,6 +142,12 @@ def _select_answer(config: C.Config, cfg: str,
                 "ptest has no automatic test selection for command runners; "
                 "every run is scoped or full"),
             evidence_paths=evidence)
+    if runner == "jest":
+        return DeterministicAnswer(
+            item_id="SELECT-001", status="not-applicable",
+            reason=("Jest has no ptest-owned per-test selection; bare ptest "
+                    "delegates to native --changedSince REF"),
+            evidence_paths=evidence)
     policy = config.selection
     if not policy.enabled:
         return DeterministicAnswer(
@@ -432,6 +438,16 @@ def _parallel_answer(facts: dict | None, runner: str,
             return DeterministicAnswer(
                 item_id=PARALLEL_ITEM_ID, status="satisfied",
                 reason="tests run inside vitest with its own workers",
+                evidence_paths=evidence)
+        return DeterministicAnswer(
+            item_id=PARALLEL_ITEM_ID, status="unknown",
+            reason=_parallel_unknown(runner),
+            evidence_paths=evidence)
+    if runner == "jest":
+        if short == "inside jest":
+            return DeterministicAnswer(
+                item_id=PARALLEL_ITEM_ID, status="satisfied",
+                reason="tests run inside jest with its own workers",
                 evidence_paths=evidence)
         return DeterministicAnswer(
             item_id=PARALLEL_ITEM_ID, status="unknown",

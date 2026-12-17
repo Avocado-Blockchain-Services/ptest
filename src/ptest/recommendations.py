@@ -803,7 +803,7 @@ def render_recommendations(
                 or len(suite_identities) != len(children)):
             _fail("report-invalid",
                   "suite identities must match the reviewed children")
-        allowed_runners = {"pytest", "vitest", "command", "unknown"}
+        allowed_runners = {"pytest", "vitest", "jest", "command", "unknown"}
         allowed_statuses = {"resolved", "partial", "unavailable"}
         checked_identities = []
         for identity in suite_identities:
@@ -921,6 +921,10 @@ def render_recommendations(
                "selection protocol: `ptest --changed --base REF` delegates "
                "an affected Vitest child to native `--changed REF`. Without "
                "an explicit base, an affected Vitest child takes the "
+               "full-suite fallback. Jest has no ptest-owned per-test "
+               "selection protocol: `ptest --changed --base REF` delegates "
+               "an affected Jest child to native `--changedSince REF`. "
+               "Without an explicit base, an affected Jest child takes the "
                "full-suite fallback. Missing baselines or uncertain change "
                "inputs broaden selection safely. Root-monorepo live `--probe` "
                "is unsupported because probe execution requires a standalone "
