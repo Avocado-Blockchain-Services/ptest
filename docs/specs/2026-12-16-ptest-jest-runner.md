@@ -457,6 +457,16 @@ orchestrator checks on the smoke checkout (J26 row 20) and records the result in
 
 A fact that fails changes this spec before code is written.
 
+**Recorded 2026-12-17** on `examples/with-jest` (Jest 29.7.0, `next/jest`, jsdom, `jest.config.js`):
+
+1. Holds. `--showConfig` gives `"maxWorkers": 7` (cores − 1, Jest's default) without the flag and `3`
+   with `--maxWorkers=3`; `next/jest` sets none, so J7.2 stays. The config is not statically readable,
+   so ptest admits the run exclusively.
+2. Holds for `next/jest` under jsdom: a whole optimize session read the reporter document (6 tests,
+   per-file times). Not exercised: a TypeScript config (`jest.config.ts`); the example uses `.js`.
+3. Holds: before and after runs with `--coverageThreshold={}` passed and compared covered lines; with an
+   archived file present, scoped, full and changed runs left it out.
+
 ## J23. Out of scope
 
 Playwright, Cypress, Mocha, Karma, `node --test`, Bun, Deno: not runner kinds, not planned here. Jest
