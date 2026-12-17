@@ -204,7 +204,10 @@ def test_jest_changed_sentence_in_selection_paragraph():
     from ptest.recommendations import render_recommendations
 
     out = render_recommendations(_run()).decode("utf-8")
-    assert "Jest has no ptest-owned per-test selection" in out
+    # Spec J12.6: the exact jest sentence; jest never takes a full-suite fallback.
+    assert ("Jest has no ptest-owned per-test selection; bare ptest "
+            "delegates to native --changedSince REF.") in out
+    assert "Jest child takes the full-suite fallback" not in out
 
 
 def test_select_001_prompt_names_jest():
