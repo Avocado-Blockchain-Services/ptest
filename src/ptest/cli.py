@@ -1119,9 +1119,24 @@ def _selection_store_lines(domain: C.DomainPaths,
     One line per store that exists; never creates a store and never
     raises, so status stays read-only.
     """
+    return _selection_engine_lines(domain, resolution, "status_lines")
+
+
+def _selection_store_problems(domain: C.DomainPaths,
+                              resolution: C.ConfigResolution) -> list[str]:
+    """Human-only doctor lines for unusable selection stores; read-only."""
+    return _selection_engine_lines(domain, resolution, "store_problem_lines")
+
+
+def _selection_engine_lines(domain: C.DomainPaths,
+                            resolution: C.ConfigResolution,
+                            name: str) -> list[str]:
     try:
         engine = _selection_api()
     except ImportError:
+        return []
+    lines_for = getattr(engine, name, None)
+    if lines_for is None:
         return []
     try:
         if resolution.config is not None:
@@ -1136,7 +1151,7 @@ def _selection_store_lines(domain: C.DomainPaths,
     except Exception:
         return []
     try:
-        return list(engine.status_lines(domain, items))
+        return list(lines_for(domain, items))
     except Exception:
         return []
 
@@ -2471,6 +2486,8 @@ def _run_doctor_review(parsed: ParsedArgs, resolution: C.ConfigResolution,
             mention = _fix_mention(resolution)
             if mention is not None:
                 sys.stdout.write(mention + "\n")
+            for line in _selection_store_problems(domain, resolution):
+                sys.stdout.write(line + "\n")
         return False
     except C.Problem:
         if sys.stderr.isatty():
@@ -2576,6 +2593,8 @@ def _doctor_static_output(parsed: ParsedArgs, resolution: C.ConfigResolution,
         mention = _fix_mention(resolution)
         if mention is not None:
             sys.stdout.write(mention + "\n")
+        for line in _selection_store_problems(domain, resolution):
+            sys.stdout.write(line + "\n")
         uncommitted = _uncommitted_mention(resolution)
         if uncommitted is not None:
             sys.stdout.write(uncommitted + "\n")
@@ -3525,8 +3544,12 @@ def _impact_note(impact, label: str, *, reference: str) -> str:
     the last green run or the branch base.
     """
     if impact.kind == "full":
-        return (f"{reference} → full suite: "
+        note = (f"{reference} → full suite: "
                 f"{render.terminal_text(impact.reason)}")
+        static_reason = getattr(impact, "static_reason", "")
+        if static_reason:
+            note += f" (static: {render.terminal_text(static_reason)})"
+        return note
     head = _impact_head(impact, reference=reference)
     engine = getattr(impact, "engine", "")
     if engine == "dynamic":

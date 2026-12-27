@@ -102,27 +102,52 @@ def _open_store_reason(domain, project_id, *, create):
     store that was never created (a first run, an upgrade, or
     ``dynamic`` newly enabled) as opposed to a genuinely broken store.
     """
+    store, never_created, _problem = _open_store_detail(
+        domain, project_id, create=create)
+    return store, never_created
+
+
+def _open_store_detail(domain, project_id, *, create):
+    """``(store_or_None, never_created, problem)``.
+
+    ``problem`` is the refusal's message for a store that exists and is
+    unusable and that no later run repairs by itself; None otherwise (an
+    open store, an absent one, a damaged one the next writer replaces,
+    a busy one, or a store module that is unavailable).
+    """
     try:
         store_mod = _store()
     except Exception:
-        return None, False
+        return None, False, None
     try:
-        return store_mod.open_store(domain, project_id, create=create), False
+        return (store_mod.open_store(domain, project_id, create=create),
+                False, None)
     except Exception as exc:
         if getattr(exc, "code", None) == "state-unavailable" and str(
                 getattr(exc, "message", exc)).endswith("does not exist"):
-            return None, True
-        if create and _store_damaged(exc):
-            # The store is a derived cache: a damaged file would otherwise
-            # pin every later run to the static rule. A store from another
-            # schema version is not damaged and is never removed.
-            try:
-                if store_mod.remove_store(domain, project_id):
-                    return store_mod.open_store(
-                        domain, project_id, create=True), False
-            except Exception:
-                pass
-        return None, False
+            return None, True, None
+        if _store_damaged(exc):
+            if create:
+                # The store is a derived cache: a damaged file would
+                # otherwise pin every later run to the static rule. A store
+                # from another schema version is not damaged and is never
+                # removed.
+                try:
+                    if store_mod.remove_store(domain, project_id):
+                        return store_mod.open_store(
+                            domain, project_id, create=True), False, None
+                except Exception:
+                    pass
+            return None, False, None
+        message = getattr(exc, "message", None)
+        if (getattr(exc, "retryable", False)
+                or getattr(exc, "code", None) in (
+                    "coordinator-unavailable", "state-unavailable")
+                or not isinstance(message, str) or not message):
+            # Busy or an I/O error: may clear by itself, so not reported
+            # as an unusable store.
+            return None, False, None
+        return None, False, message
 
 
 def _store_damaged(exc: BaseException) -> bool:
@@ -1773,22 +1798,58 @@ def _self_audit(run, store, key, project_root, config, compatibility,
     return _Audit(classified=classified, demoted=demoted, rows=rows)
 
 
-def status_lines(domain, items) -> list:
-    """Human-only status lines for existing selection stores.
+def _store_problem_line(domain, declaration, project_id, problem) -> str:
+    db = C.selection_store_path(Path(domain.root), project_id)
+    return progress.format_selection_store_problem(
+        render.terminal_text(declaration) if declaration else None,
+        render.terminal_text(problem), render.terminal_text(str(db)))
 
-    ``items`` are ``(declaration_or_None, config)`` pairs; one line per
-    store that exists. Never creates a store and never raises; JSON is
-    unchanged.
+
+def store_problem_lines(domain, items) -> list:
+    """One human line per existing store that is unusable for good.
+
+    ``items`` are ``(declaration_or_None, config)`` pairs. Read-only:
+    never creates, repairs or removes a store, and never raises.
     """
     lines: list[str] = []
     try:
         for declaration, config in items:
+            project_id = getattr(config, "project_id", "")
             try:
-                store = _open_store(domain, getattr(config, "project_id",
-                                                   ""), create=False)
+                store, _never, problem = _open_store_detail(
+                    domain, project_id, create=False)
+            except Exception:
+                continue
+            if store is not None:
+                _close_quietly(store)
+            elif problem:
+                lines.append(_store_problem_line(domain, declaration,
+                                                 project_id, problem))
+    except Exception:
+        pass
+    return lines
+
+
+def status_lines(domain, items) -> list:
+    """Human-only status lines for existing selection stores.
+
+    ``items`` are ``(declaration_or_None, config)`` pairs; one line per
+    store that exists, naming an unusable store with its refusal. Never
+    creates a store and never raises; JSON is unchanged.
+    """
+    lines: list[str] = []
+    try:
+        for declaration, config in items:
+            project_id = getattr(config, "project_id", "")
+            try:
+                store, _never, problem = _open_store_detail(
+                    domain, project_id, create=False)
             except Exception:
                 continue
             if store is None:
+                if problem:
+                    lines.append(_store_problem_line(
+                        domain, declaration, project_id, problem))
                 continue
             try:
                 try:

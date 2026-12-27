@@ -405,6 +405,58 @@ def _check_db_file(db: Path) -> os.stat_result | None:
     return stamp
 
 
+def _empty_leftover(db: Path) -> os.stat_result | None:
+    """A zero-byte, non-private store file: a leftover another program made
+    (``sqlite3.connect`` on a missing path creates an empty 0644 file).
+
+    It holds no dependency records, so treating it as absent loses nothing
+    (the history store's 0.6.5 rule). A link, a hard-linked, foreign-owned
+    or non-regular file, or one with content is not a leftover and meets
+    the normal fail-closed checks.
+    """
+    try:
+        stamp = os.lstat(db)
+    except OSError:
+        return None
+    if (stat.S_ISREG(stamp.st_mode) and stamp.st_size == 0
+            and stamp.st_nlink == 1 and stamp.st_uid == os.getuid()
+            and stat.S_IMODE(stamp.st_mode) != 0o600):
+        return stamp
+    return None
+
+
+def _heal_leftover(db: Path) -> bool:
+    """Make an empty leftover private in place; True when it was.
+
+    The file is opened without following links (and without blocking on
+    a FIFO swapped in), then rechecked on the descriptor itself, so only
+    the file that is still an empty, single-link, own regular file gets
+    mode 0600. The SQLite open that follows initialises it; concurrent
+    writers serialise there (``_check_schema``). Never unlinks: stores are
+    shared across worktrees and take no lock here, and an identity check
+    by inode number could match a store another writer just created.
+    Called only for a leftover, which no SQLite connection holds open, so
+    closing this descriptor drops no SQLite lock.
+    """
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        fd = os.open(db, flags)
+    except OSError:
+        return False
+    try:
+        stamp = os.fstat(fd)
+        if not (stat.S_ISREG(stamp.st_mode) and stamp.st_size == 0
+                and stamp.st_nlink == 1 and stamp.st_uid == os.getuid()
+                and stat.S_IMODE(stamp.st_mode) != 0o600):
+            return False
+        os.fchmod(fd, 0o600)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def open_store(domain: C.DomainPaths, project_id: str, *,
                create: bool) -> SelectionStore:
     """Open the project's dependency store, creating it when asked.
@@ -412,7 +464,9 @@ def open_store(domain: C.DomainPaths, project_id: str, *,
     Raises ``C.Problem`` only: ``state-unavailable`` (absent with
     ``create=False``, or I/O), ``unsafe-path`` (symlink/foreign/mode/link
     on the dir or db), ``coordinator-corrupt`` (unreadable schema) and
-    ``capacity-exceeded`` (over the hard cap).
+    ``capacity-exceeded`` (over the hard cap). An empty leftover file
+    (``_empty_leftover``) counts as absent: readers report it so and leave
+    it alone, writers make it private in place and initialise it.
     """
     if (not isinstance(project_id, str)
             or not _HEX32.fullmatch(project_id)):
@@ -421,6 +475,11 @@ def open_store(domain: C.DomainPaths, project_id: str, *,
         raise TypeError("create must be bool")
     project = _project_dir(domain, project_id, create=create)
     db = project / "selection.db"
+    leftover = _empty_leftover(db)
+    if leftover is not None:
+        if not create:
+            _fail("state-unavailable", "selection store does not exist")
+        _heal_leftover(db)
     stamp = _check_db_file(db)
     if stamp is None and not create:
         _fail("state-unavailable", "selection store does not exist")

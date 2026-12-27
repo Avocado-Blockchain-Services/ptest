@@ -720,6 +720,16 @@ def format_selection_store(declaration: str | None, nodes: int,
             f"{_format_store_bytes(size_bytes)} · newest {age} ago")
 
 
+def format_selection_store_problem(declaration: str | None, problem: str,
+                                   path: str) -> str:
+    """Human-only line for a store ptest refuses (status and doctor)."""
+    head = ("selection store" if not declaration
+            else f"selection store {declaration}")
+    # Reason and path only, never a removal hint: a populated 0644 store
+    # needs a chmod, and agents follow printed advice.
+    return f"{head}: unusable: {problem} · static selection only · {path}"
+
+
 def format_selection_audit(misses: int) -> str:
     """The always-printed self-audit line for a full run with misses."""
     return (f"ptest: selection audit: {C.plural(misses, 'failing test')} "

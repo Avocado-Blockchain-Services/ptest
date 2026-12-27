@@ -249,8 +249,7 @@ def test_gate_after_a_deferral_runs_every_deferred_test(recorded, case):
 def test_empty_store_reports_static_note(case):
     domain = case.domain()
     root = _make_project(case, domain)
-    # A test-file edit keeps the static verdict a selection (not a
-    # full-suite verdict, which carries no static reason): with no
+    # A test-file edit keeps the static verdict a selection: with no
     # store the note names the empty-store reason.
     (root / "tests" / "test_core.py").write_text(
         (_MARK + _TEST_CORE).replace("assert core.alpha(1) == 2",
@@ -261,6 +260,69 @@ def test_empty_store_reports_static_note(case):
     assert result.code == 0, err[-2000:]
     assert ("static: no dependency records yet — any run records them"
             in err)
+
+
+def _store_file(domain, root: Path) -> Path:
+    project_id = tomllib.loads(
+        (root / ".ptest.toml").read_text())["project_id"]
+    return domain.root / "projects" / project_id / "selection.db"
+
+
+def _replace_store(domain, root: Path, data: bytes) -> Path:
+    """A selection.db another program made: mode 0644 (bug report
+    2026-12-27, 15 such stores on one machine)."""
+    db = _store_file(domain, root)
+    for leaf in (db, db.with_name("selection.db-journal")):
+        if leaf.exists():
+            leaf.unlink()
+    db.write_bytes(data)
+    db.chmod(0o644)
+    return db
+
+
+def test_empty_leftover_store_heals_and_the_next_edit_selects_dynamically(
+        recorded, case):
+    """Bug report 2026-12-27: an empty 0644 store pinned the project to the
+    static rule for good. Oracle: the next run records, the one after it
+    selects dynamically; the full verdict names its reason without -v."""
+    domain, root = recorded
+    db = _replace_store(domain, root, b"")
+    (root / "pkg" / "core.py").write_text(
+        _CORE.replace("return n + 1", "return 1 + n"))
+
+    first, err = _changed(case, domain, root)
+
+    assert first.code == 0, err[-2000:]
+    assert ("full suite: 3 of 3 test files reaches full_ratio 0.7 (static: "
+            "no dependency records yet — any run records them)") in err
+    assert _markers(root) == _ALL
+    assert (db.stat().st_mode & 0o777) == 0o600
+    (root / "ran.txt").unlink()
+    (root / "pkg" / "core.py").write_text(
+        _CORE.replace("return n + 1", "return 1 + n")
+        .replace("return n * 2", "return 2 * n"))
+
+    second, err = _changed(case, domain, root)
+
+    assert second.code == 0, err[-2000:]
+    assert "(dynamic · 1 function changed since recorded runs" in err
+    assert _markers(root) == {"beta"}
+
+
+def test_unusable_store_full_verdict_names_the_reason(recorded, case):
+    """A store ptest refuses (content, mode 0644) is kept, never removed,
+    and the full verdict says why without -v."""
+    domain, root = recorded
+    db = _replace_store(domain, root, b"not a database")
+    (root / "pkg" / "core.py").write_text(
+        _CORE.replace("return n + 1", "return 1 + n"))
+
+    result, err = _changed(case, domain, root)
+
+    assert result.code == 0, err[-2000:]
+    assert ("full suite: 3 of 3 test files reaches full_ratio 0.7 (static: "
+            "dependency store unavailable)") in err
+    assert db.read_bytes() == b"not a database"
 
 
 def test_second_worktree_reports_no_tests_affected(recorded, case):
