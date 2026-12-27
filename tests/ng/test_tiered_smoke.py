@@ -507,8 +507,11 @@ def test_s6b_lockfile_bump_already_on_the_base_falls_back_to_static(case):
 
     reason = "10 of 10 test files reaches full_ratio 0.7"
     assert run.code == 0, run.err[-2000:]
-    assert run.start.endswith(f"changed vs main → full suite: {reason}"), (
-        run.start)
+    # 0.12.4: a static full verdict names why the dynamic planner was not
+    # used (bug report 2026-12-27); the end line and JSON keep the reason.
+    assert run.start.endswith(
+        f"changed vs main → full suite: {reason} (static: dependency "
+        "records are from another configuration)"), run.start
     assert re.fullmatch(
         rf"ptest: passed · full suite \({re.escape(reason)}\) · [\d.]+m?s",
         run.end), run.end
