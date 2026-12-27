@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.12.4
+
+- An empty `selection.db` that another program left with mode 0644 no
+  longer turns off dynamic selection for good. Before, ptest refused it as
+  unsafe, fell back to the static import rule on every run and never
+  recorded again; where `conftest.py` imports the application that meant
+  the full suite after almost every edit. A run now makes such a file
+  private in place and records into it, so the next edit selects
+  dynamically again. Until then a plan reports "no dependency records
+  yet", and `ptest status` lists no store. Only an empty, single-link
+  regular file you own counts: a link, a hard-linked or foreign-owned
+  file, a FIFO or a file with content is still refused and left exactly as
+  it is.
+- A full-suite verdict reached by the static rule names why the dynamic
+  planner was not used, without `-v`:
+  `full suite: 2 of 2 test files reaches full_ratio 0.7 (static: dependency store unavailable)`.
+  The JSON `full_reason` is unchanged.
+- `ptest status` and `ptest doctor` name a selection store ptest refuses,
+  with its reason and path:
+  `selection store: unusable: selection store must be mode 0600 · static selection only · <path>`.
+  A busy store, an I/O error and a damaged store (the next run replaces
+  it) are not reported. Both stay read-only.
+
 ## 0.12.3
 
 - Documentation only; no behaviour change. The README covers Jest (runner,
